@@ -282,13 +282,14 @@ interface PoolSheetProps {
   teamName: string
   unassigned: ReturnType<typeof useSelectionBoard>['unassignedPlayers']
   availabilityMap: ReturnType<typeof useSelectionBoard>['availabilityMap']
+  selectedPlayerIds: Set<string>
   playerTypeOptions: string[]
   onAssign: (playerId: string) => void
   onOpenOverlay: (playerId: string) => void   // BUG-FIX-C: row tap opens PlayerOverlay
   onClose: () => void
 }
 
-function PoolSheet({ teamName, unassigned, availabilityMap, playerTypeOptions, onAssign, onOpenOverlay, onClose }: PoolSheetProps) {
+function PoolSheet({ teamName, unassigned, availabilityMap, selectedPlayerIds, playerTypeOptions, onAssign, onOpenOverlay, onClose }: PoolSheetProps) {
   const [activeFilter, setActiveFilter] = useState<PoolFilter>('All')
   const [activeTypeFilter, setActiveTypeFilter] = useState<string>('all')
   const FILTERS: PoolFilter[] = ['All', 'Available', 'TBC', 'Forward', 'Back']
@@ -364,7 +365,15 @@ function PoolSheet({ teamName, unassigned, availabilityMap, playerTypeOptions, o
                   style={{ minHeight: 56, display: 'flex', alignItems: 'center', padding: '0 16px', borderBottom: '1px solid #E5E7EB', cursor: 'pointer', gap: 12 }}
                 >
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700, color: '#111827', whiteSpace: 'normal', wordBreak: 'break-word' }}>{p.name}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: '#111827', whiteSpace: 'normal', wordBreak: 'break-word' }}>{p.name}</span>
+                      {selectedPlayerIds.has(p.id) && (
+                        <div
+                          style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', flexShrink: 0 }}
+                          title="Selected for another team"
+                        />
+                      )}
+                    </div>
                     <div style={{ fontSize: 11, color: '#6B7280', whiteSpace: 'normal', wordBreak: 'break-word' }}>
                       {p.primary_position ?? 'Unspecified'} · {p.player_type}
                     </div>
@@ -686,6 +695,7 @@ export default function SelectionBoard({ initialWeekId, weeks }: SelectionBoardP
     teams, allWeekTeams,
     unassignedPlayers, availabilityMap, allPlayers,
     playerHistory,
+    selectedPlayerIds,
     loading, error, toast, saveStatus,
     assignPlayer, removePlayer, reorderTeam, setCaptain, saveTeamSettings,
   } = board
@@ -1040,6 +1050,7 @@ export default function SelectionBoard({ initialWeekId, weeks }: SelectionBoardP
           teamName={activeTeam.weekTeam.team_name}
           unassigned={unassignedPlayers}
           availabilityMap={availabilityMap}
+          selectedPlayerIds={selectedPlayerIds}
           playerTypeOptions={clubSettings?.player_types ?? DEFAULT_PLAYER_TYPES}
           onAssign={(pid) => { assignPlayer(activeTeam.weekTeam.id, pid); }}
           onOpenOverlay={(pid) => { setPoolOpen(false); setOverlayPlayerId(pid) }}

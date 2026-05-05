@@ -69,6 +69,7 @@ export default function Grid() {
   const [attendanceCounts, setAttendanceCounts] = useState<Record<string, number>>({})
   // availability: Record<`${playerId}:${weekId}`, Availability>
   const [availabilityMap, setAvailabilityMap] = useState<Record<string, Availability>>({})
+  const [selectedPlayerIds, setSelectedPlayerIds] = useState<Set<string>>(new Set())
   const [showInactive, setShowInactive] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -123,7 +124,7 @@ export default function Grid() {
     const weekIds = fetchedWeeks.map(w => w.id)
     const currentWeekId = fetchedWeeks[0]?.id
 
-    const [attRes, avRes] = await Promise.all([
+    const [attRes, avRes, selRes] = await Promise.all([
       currentWeekId
         ? supabase
             .from('training_attendance')
@@ -137,10 +138,17 @@ export default function Grid() {
         .select('player_id, week_id, availability')
         .in('week_id', Array.isArray(weekIds) ? weekIds : [])
         .in('player_id', Array.isArray(playerIds) ? playerIds : []),
+      currentWeekId
+        ? supabase
+            .from('team_selections')
+            .select('player_order')
+            .eq('week_id', currentWeekId)
+        : Promise.resolve({ data: [], error: null }),
     ])
 
     if (attRes.error) { setError(attRes.error.message); setLoading(false); return }
     if (avRes.error) { setError(avRes.error.message); setLoading(false); return }
+    if (selRes.error) { setError(selRes.error.message); setLoading(false); return }
 
     // Build attendance count per player for current week
     const counts: Record<string, number> = {}
@@ -155,6 +163,15 @@ export default function Grid() {
       avMap[`${row.player_id}:${row.week_id}`] = row.availability
     }
     setAvailabilityMap(avMap)
+
+    // Build selected player IDs Set from all team selections
+    const ids = new Set<string>()
+    for (const sel of (selRes.data ?? [])) {
+      for (const pid of (sel.player_order ?? [])) {
+        if (pid !== null) ids.add(pid)
+      }
+    }
+    setSelectedPlayerIds(ids)
     setLoading(false)
   }, [])
 
@@ -343,7 +360,15 @@ export default function Grid() {
                     minWidth: 140, maxWidth: 180,
                     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>
-                    <span style={{ fontSize: 13, fontWeight: 500, color: '#111827' }}>{row.playerName}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 13, fontWeight: 500, color: '#111827' }}>{row.playerName}</span>
+                      {selectedPlayerIds.has(row.playerId) && (
+                        <div
+                          style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', flexShrink: 0 }}
+                          title="Selected for a team this week"
+                        />
+                      )}
+                    </div>
                   </td>
 
                   {/* Training ratio */}
