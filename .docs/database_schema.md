@@ -97,7 +97,7 @@ Table defined in Migration 001. Columns added by later migrations noted inline.
 - **require_birthday**: BOOLEAN (Default: false, whether availability form asks for birthday) — Added in Migration 017.
 - **training_days**: JSONB (Default: '[{"id": "1", "label": "Wednesday"}]'::jsonb, array of {id, label} objects) — Added in Migration 016.
 - **player_types**: TEXT[] (Default: ARRAY['Performance', 'Open', 'Women''s']) — Added in Migration 022 (Phase 16.8). Customizable per club.
-- **club_id**: UUID (Foreign Key to clubs.id, NOT NULL) — Added in Migration 018/019, locked NOT NULL in Migration 020.
+- **show_caps_on_exports**: BOOLEAN (Default: true, whether WhatsApp/PDF exports include player caps numbers) — Added in Migration 035 (Phase 20.1.4).
 - **created_at**: TIMESTAMPTZ (Default: now())
 - **updated_at**: TIMESTAMPTZ (Default: now())
 
@@ -233,6 +233,7 @@ Table defined in Migration 001. Columns added by later migrations noted inline.
 33. **032_phase_17_9_3_caps_historical_trigger.sql** - Phase 17.9.3: Trigger to sync total_caps when historical_caps changes
 34. **033_merge_players_rpc.sql** - Phase 19.0: Player Merge RPC — SECURITY DEFINER function to merge duplicate players into primary, transferring availability, training, match events, archive notes, and captain pointers, then deleting the duplicate. Uses native pg array functions (array_replace/ANY).
 35. **034_fix_merge_players_jsonb.sql** - Phase 19.0.1: Fix merge_players RPC — replace native pg array functions with jsonb operators (jsonb_agg/jsonb_array_elements) for jsonb player_order columns on team_selections and depth_chart_order
+36. **035_add_show_caps_setting.sql** - Phase 20.1.4: Add `show_caps_on_exports boolean DEFAULT true` to `club_settings` — controls whether WhatsApp/PDF exports include player caps numbers
 
 ### Migration Notes
 - All migrations are idempotent (safe to run multiple times)

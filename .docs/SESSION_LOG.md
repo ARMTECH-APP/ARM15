@@ -2,6 +2,37 @@ ARM Session Log
 
 ---
 
+## [2026-04-30 21:45] Session Summary
+- **Primary Objective:** Post-implementation documentation sweep for Phase 20.1–20.1.4 prod push
+- **Tasks Completed:**
+  - [x] Archived 6 ACTIVE_SPECs → COMPLETED: 20.0, 20.1, 20.1.1, 20.1.2, 20.1.3, 20.1.4
+  - [x] Updated `.docs/database_schema.md` — added `show_caps_on_exports` column to `club_settings`, added Migration 035 to tracker
+  - [x] Updated root `ARM-TRACKER.md` — header timestamp, phase status (20.1.3/20.1.4 → Done, 20.1.5 → Next), infra notes (migrations 001–035)
+  - [x] Moved root `ACTIVE_SPEC.md` (20.1.4 content) → COMPLETED; replaced with Phase 20.1.5 spec
+- **Architecture / Database Decisions Locked:**
+  - Migration 035 documented in database_schema.md
+  - `show_caps_on_exports: boolean DEFAULT true` locked as club_settings column
+  - 20.1.5 spec promoted to active root ACTIVE_SPEC.md
+- **Next Up:** Phase 20.1.5 — Global Selection Indicators (blue dot next to selected players in Grid + PoolSheet)
+
+---
+
+## [2026-04-30 21:30] Session Summary
+- **Primary Objective:** Phase 20.1.3 + 20.1.4 implementation — Selection Board bug fixes, capacity-aware assign, and customizable export caps toggle
+- **Tasks Completed:**
+  - [x] Phase 20.1.3: Selection Board Drag & Drop / Capacity Fixes — neutralized filled-slot reorder in `handleDragEnd` (filled drops snap back); rewrote `assignPlayer` with 3-step capacity logic (append → backfill → toast rejection)
+  - [x] Phase 20.1.3: Built `flashToast` pattern in `useSelectionBoard.ts` — dedicated toast state separate from `error` so full-team rejection doesn't hide the board; auto-dismisses after 1s and dismisses on any tap
+  - [x] Phase 20.1.4: Created migration `035_add_show_caps_setting.sql` — adds `show_caps_on_exports boolean DEFAULT true` to `club_settings`
+  - [x] Phase 20.1.4: Updated `ClubSettings` TS interface + Club Settings page toggle + wired through `SelectionBoard.tsx` WhatsApp export (`formatPlayerLine`) and PDF export (`PDFDownloadButton` → `TeamSheetPDF`)
+  - [x] Phase 20.1.3-20.1.4: Full test suite update, Vitest CI pipeline configured, build passes with zero errors
+- **Architecture / Decisions Locked:**
+  - Toast pattern: `flashToast(message)` in `useSelectionBoard.ts` — dedicated `toast: string | null` state (not `error`), auto-clears via `setTimeout(1000)`, dismiss-on-tap via `{ once: true }` document click listener in `SelectionBoard.tsx`
+  - Capacity logic: `assignPlayer` respects `clubSettings.default_squad_size ?? 22` with 3 checks — append if room, backfill null gaps if at capacity, reject with toast if completely full
+  - Export caps toggle: `club_settings.show_caps_on_exports boolean DEFAULT true` — non-breaking for all clubs; `(C)` captain badge always appears regardless of toggle
+- **Next Up:** Phase 20.1.5 — Global Selection Indicators (blue dot next to selected players in Grid + PoolSheet)
+
+---
+
 ## [2026-04-30 10:00] Session Summary
 - **Primary Objective:** Phase 20.1.x documentation sweep — Update architecture.md, clinerules, ARM-TRACKER.md, and SESSION_LOG.md to reflect the purple-to-blue brand color migration
 - **Tasks Completed:**
@@ -15,7 +46,6 @@ ARM Session Log
   - Sidebar: `bg-brand` background with `border-white/20` separators and `hover:bg-[#E8F0FE] hover:text-brand` nav links
   - Performance badge: `background: #E8F0FE`, `text: #0062F4`
   - UX Guardianship: Tech Lead must proactively update architecture.md on any brand/color/theme change (sweep rule + review gate)
-- **Next Up:** Phase 20.1.3 — Selection Board Drag & Drop / Capacity Fixes
 
 ---
 

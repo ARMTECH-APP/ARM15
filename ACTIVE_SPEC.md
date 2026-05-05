@@ -1,289 +1,323 @@
-# 🎯 ACTIVE_SPEC: 20.1.4 — Customizable Export Caps Setting
+# 🎯 ACTIVE_SPEC: 20.1.5 — Global Selection Indicators (The "Selected" Dot)
 
 ## 📋 Metadata
 - **Status**: ACTIVE
-- **Priority**: Medium (UX Polish)
-- **Phase**: 20.1.4
-- **Estimated Effort**: 30 minutes
-- **Dependencies**: Phase 19.3 (Export Functions Include Player Caps) — already COMPLETED
-- **Related Specs**: 19.3 (caps on exports), 14.4 (Club Settings expansion)
-- **Target Users**: Coaches / Club Admins
+- **Priority**: Medium (UX Quality-of-Life)
+- **Phase**: 20.1.5
+- **Estimated Effort**: 45-60 minutes
+- **Dependencies**: None (standalone UI enhancement)
+- **Related Specs**: 16.7 (Selection Board Order), 20.1.3 (Selection Board Bug Fixes)
+- **Target Users**: Coaches managing multiple teams per week
 
 ---
 
 ## 🎯 Why
 
-Phase 19.3 hardcoded player caps (`(91)`) onto both the WhatsApp Copy Text and PDF Export. User feedback confirms this needs to be optional — casual teams (e.g., 3rd XV) don't want caps cluttering their WhatsApp messages. We are adding a new boolean toggle `show_caps_on_exports` to `ClubSettings` so each club can opt-in or opt-out.
+When a coach manages multiple teams (1st XV, 2nd XV, etc.) in the same week, it's easy to accidentally double-book a player or miss someone who was already assigned to another team. Adding a small blue dot next to a player's name — both on the Availability Grid and in the Selection Board's Add Player pool — gives coaches an instant visual cue that a player is already selected somewhere, without needing to cross-reference teams manually.
 
 ---
 
 ## 🏗️ Architecture Decisions (Locked)
 
-1. **Database column**: `club_settings.show_caps_on_exports boolean DEFAULT true`
-   - **`DEFAULT true`** preserves existing behavior for all clubs (non-breaking). Clubs that don't want caps toggle OFF.
-2. **ClubSettings TypeScript interface**: Add `show_caps_on_exports?: boolean` field
-3. **ClubSettings UI**: New toggle under the "Availability Form" section, alongside the existing toggles
-4. **WhatsApp export**: Modify the existing `formatPlayerLine` helper in `SelectionBoard.tsx` to conditionally append caps
-5. **PDF export**: Add `showCaps` prop to `TeamSheetPDFProps`, flow it through `PDFDownloadButton` → `TeamSheetPDF`
-6. **No new imports needed**: `useClubSettings` is already imported in `SelectionBoard.tsx` (line 34)
+1. **No database changes needed**: `team_selections` already stores all teams' `player_order` arrays per week. The data is already there — we just need to compute a `Set<string>` of all assigned player IDs.
+2. **`useSelectionBoard.ts` already fetches ALL team selections** for the active week (line 192-196). The `selections` state contains every team's selections. We just need to expose a computed `selectedPlayerIds` Set.
+3. **`Grid.tsx` does NOT currently fetch `team_selections`** — it has its own inline data fetching. We must add a `team_selections` fetch for the current week.
+4. **Inline styles only**: Both `Grid.tsx` and `SelectionBoard.tsx` use inline `style={}` objects exclusively (no Tailwind classes). The blue dot must use inline styles to match.
+5. **Dot design**: `width: 8, height: 8, borderRadius: '50%', background: '#3B82F6'` (blue-500 equivalent), with `title` attribute for tooltip context.
 
 ---
 
 ## 📁 Files to Modify (in order)
 
-### File 1: `supabase/migrations/035_add_show_caps_setting.sql` — **CREATE NEW FILE**
+### File 1: `src/hooks/useSelectionBoard.ts` — Expose `selectedPlayerIds` Set
 
-```sql
-ALTER TABLE public.club_settings 
-ADD COLUMN show_caps_on_exports boolean DEFAULT true;
-```
+**Target 1 — `UseSelectionBoardReturn` interface (lines 31-53):**
 
-### File 2: `src/lib/supabase.ts` — Add field to `ClubSettings` interface
+Add a new field to the return type. Insert after line 38 (`availabilityMap`):
 
-**Target:** The `ClubSettings` interface (lines 192-208).
-
-**Action:** Add `show_caps_on_exports?: boolean` to the interface.
-
-**Exact change — add this line after line 205 (`require_birthday?: boolean`):**
 ```typescript
-  show_caps_on_exports?: boolean
+  selectedPlayerIds: Set<string>
 ```
 
-### File 3: `src/pages/ClubSettings.tsx` — Add toggle + state
+**Target 2 — Compute the Set inside the hook (after line 320, before the `return` statement at line 566):**
 
-**Target 1 — State variable (after line 23, `const [requireBirthday, setRequireBirthday] = useState(false)`):**
+Add this computed value:
+
 ```typescript
-const [showCapsOnExports, setShowCapsOnExports] = useState(true)
+  // ── Derived: all selected player IDs across ALL teams ────────────────────
+  const selectedPlayerIds = useMemo(() => {
+    return new Set(
+      selections.flatMap(s => (s.player_order ?? []).filter((id): id is string => id !== null))
+    )
+  }, [selections])
 ```
 
-**Target 2 — Sync from loaded settings (inside the `useEffect`, after line 65 `setRequireBirthday(clubSettings.require_birthday ?? false)`):**
+**Target 3 — Add to the return object (inside the return block, after line 573 `availabilityMap,`):**
+
 ```typescript
-setShowCapsOnExports(clubSettings.show_caps_on_exports ?? true)
+  selectedPlayerIds,
 ```
 
-**Target 3 — Persist in `persistSettings` (inside the `updateClubSettings` call, after line 229 `require_birthday: requireBirthday,`):**
+---
+
+### File 2: `src/components/SelectionBoard.tsx` — Add dot to PoolSheet player rows
+
+**Target 1 — Destructure `selectedPlayerIds` from the hook (line 691):**
+
+**Current (lines 685-692):**
 ```typescript
-show_caps_on_exports: showCapsOnExports,
+  const board = useSelectionBoard(initialWeekId)
+  const {
+    activeWeekId, setActiveWeekId,
+    teams, allWeekTeams,
+    unassignedPlayers, availabilityMap, allPlayers,
+    playerHistory,
+    loading, error, saveStatus,
+    assignPlayer, removePlayer, reorderTeam, setCaptain, saveTeamSettings,
+  } = board
 ```
 
-**Target 4 — UI toggle (add after the "Ask for Birthday" toggle block, after line 570, before the closing `</div>` of the Availability Form section):**
-
-```tsx
-            <div className="flex items-center justify-between">
-              <div>
-                <label className="text-sm font-medium text-gray-700">Show Player Caps on Team Exports</label>
-                <p className="text-xs text-gray-500">Include the player's total caps next to their name when copying the team sheet or exporting to PDF</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCapsOnExports(v => !v)}
-                className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${showCapsOnExports ? 'bg-purple-700' : 'bg-gray-200'}`}
-                role="switch"
-                aria-checked={showCapsOnExports}
-              >
-                <span
-                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${showCapsOnExports ? 'translate-x-5' : 'translate-x-0'}`}
-                />
-              </button>
-            </div>
-```
-
-### File 4: `src/components/TeamSheetPDF.tsx` — Add `showCaps` prop
-
-**Target 1 — Props interface (lines 9-14):**
+**New — add `selectedPlayerIds` to the destructuring:**
 ```typescript
-export interface TeamSheetPDFProps {
-  teams: PDFTeam[]
-  brandColor?: string
-  clubName?: string
-  coachName?: string
-  showCaps?: boolean
-}
+  const board = useSelectionBoard(initialWeekId)
+  const {
+    activeWeekId, setActiveWeekId,
+    teams, allWeekTeams,
+    unassignedPlayers, availabilityMap, allPlayers,
+    playerHistory,
+    selectedPlayerIds,
+    loading, error, saveStatus,
+    assignPlayer, removePlayer, reorderTeam, setCaptain, saveTeamSettings,
+  } = board
 ```
 
-**Target 2 — Component destructuring (lines 146-151):**
-```typescript
-export default function TeamSheetPDF({
-  teams,
-  brandColor = '#1e40af',
-  clubName,
-  coachName,
-  showCaps = true,
-}: TeamSheetPDFProps) {
-```
+**Target 2 — Pass `selectedPlayerIds` to `PoolSheet` (line 1033-1041):**
 
-**Target 3 — `getPlayerDisplayName` function (lines 28-33):**
-**Current:**
-```typescript
-const getPlayerDisplayName = (player: PDFPlayer | null): string | null => {
-  if (!player) return null
-  const caps = player.totalCaps ?? 0
-  const base = player.isCaptain ? `${player.fullName} (C)` : player.fullName
-  return `${base} (${caps})`
-}
-```
-**New — add `showCaps` parameter:**
-```typescript
-const getPlayerDisplayName = (player: PDFPlayer | null, showCaps: boolean): string | null => {
-  if (!player) return null
-  const base = player.isCaptain ? `${player.fullName} (C)` : player.fullName
-  if (!showCaps) return base
-  const caps = player.totalCaps ?? 0
-  return `${base} (${caps})`
-}
-```
-
-**Target 4 — Call site (line 192, inside the render loop):**
-**Current:** `const displayName = getPlayerDisplayName(player)`
-**New:** `const displayName = getPlayerDisplayName(player, showCaps)`
-
-### File 5: `src/components/PDFDownloadLink.tsx` — Pass `showCaps` through
-
-**Target 1 — `PDFDownloadButtonProps` interface (lines 9-17):**
-```typescript
-interface PDFDownloadButtonProps {
-  teams: PDFTeam[]
-  brandColor?: string
-  clubName?: string
-  coachName?: string
-  fileName?: string
-  showCaps?: boolean
-  /** Dark variant for use on dark backgrounds (SelectionBoard header) */
-  dark?: boolean
-}
-```
-
-**Target 2 — Component destructuring (line 19):**
-```typescript
-export function PDFDownloadButton({
-  teams,
-  brandColor,
-  clubName,
-  coachName,
-  fileName = 'team-sheet.pdf',
-  showCaps = true,
-  dark = false,
-}: PDFDownloadButtonProps) {
-```
-
-**Target 3 — The `<TeamSheetPDF>` inside `<PDFDownloadLink>` (lines 64-69):**
 **Current:**
 ```tsx
-<TeamSheetPDF
-  teams={teams}
-  brandColor={brandColor}
-  clubName={clubName}
-  coachName={coachName}
-/>
+        <PoolSheet
+          teamName={activeTeam.weekTeam.team_name}
+          unassigned={unassignedPlayers}
+          availabilityMap={availabilityMap}
+          playerTypeOptions={clubSettings?.player_types ?? DEFAULT_PLAYER_TYPES}
+          onAssign={(pid) => { assignPlayer(activeTeam.weekTeam.id, pid); }}
+          onOpenOverlay={(pid) => { setPoolOpen(false); setOverlayPlayerId(pid) }}
+          onClose={() => setPoolOpen(false)}
+        />
 ```
+
+**New — add `selectedPlayerIds` prop:**
+```tsx
+        <PoolSheet
+          teamName={activeTeam.weekTeam.team_name}
+          unassigned={unassignedPlayers}
+          availabilityMap={availabilityMap}
+          selectedPlayerIds={selectedPlayerIds}
+          playerTypeOptions={clubSettings?.player_types ?? DEFAULT_PLAYER_TYPES}
+          onAssign={(pid) => { assignPlayer(activeTeam.weekTeam.id, pid); }}
+          onOpenOverlay={(pid) => { setPoolOpen(false); setOverlayPlayerId(pid) }}
+          onClose={() => setPoolOpen(false)}
+        />
+```
+
+**Target 3 — Update `PoolSheetProps` interface (lines 282-290):**
+
+**Current:**
+```typescript
+interface PoolSheetProps {
+  teamName: string
+  unassigned: ReturnType<typeof useSelectionBoard>['unassignedPlayers']
+  availabilityMap: ReturnType<typeof useSelectionBoard>['availabilityMap']
+  playerTypeOptions: string[]
+  onAssign: (playerId: string) => void
+  onOpenOverlay: (playerId: string) => void
+  onClose: () => void
+}
+```
+
+**New — add `selectedPlayerIds` prop:**
+```typescript
+interface PoolSheetProps {
+  teamName: string
+  unassigned: ReturnType<typeof useSelectionBoard>['unassignedPlayers']
+  availabilityMap: ReturnType<typeof useSelectionBoard>['availabilityMap']
+  selectedPlayerIds: Set<string>
+  playerTypeOptions: string[]
+  onAssign: (playerId: string) => void
+  onOpenOverlay: (playerId: string) => void
+  onClose: () => void
+}
+```
+
+**Target 4 — Update `PoolSheet` function signature (line 292):**
+
+**Current:**
+```typescript
+function PoolSheet({ teamName, unassigned, availabilityMap, playerTypeOptions, onAssign, onOpenOverlay, onClose }: PoolSheetProps) {
+```
+
 **New:**
-```tsx
-<TeamSheetPDF
-  teams={teams}
-  brandColor={brandColor}
-  clubName={clubName}
-  coachName={coachName}
-  showCaps={showCaps}
-/>
-```
-
-### File 6: `src/components/SelectionBoard.tsx` — Wire up both exports
-
-**Target 1 — PDF Download (lines 893-907):**
-**Current:**
-```tsx
-<PDFDownloadButton
-  teams={selectionTeamsToPDF(
-    teams.map(t => ({
-      ...t,
-      players: t.players.slice(0, clubSettings?.default_squad_size ?? 23),
-    })),
-    {
-      matchDate: activeWeek ? formatWeekDate(activeWeek.start_date) : undefined,
-    }
-  )}
-  brandColor={clubSettings?.primary_color ?? '#1e40af'}
-  clubName={clubSettings?.club_name}
-  fileName="team-sheet.pdf"
-  dark
-/>
-```
-**New — add `showCaps` prop:**
-```tsx
-<PDFDownloadButton
-  teams={selectionTeamsToPDF(
-    teams.map(t => ({
-      ...t,
-      players: t.players.slice(0, clubSettings?.default_squad_size ?? 23),
-    })),
-    {
-      matchDate: activeWeek ? formatWeekDate(activeWeek.start_date) : undefined,
-    }
-  )}
-  brandColor={clubSettings?.primary_color ?? '#1e40af'}
-  clubName={clubSettings?.club_name}
-  fileName="team-sheet.pdf"
-  showCaps={clubSettings?.show_caps_on_exports ?? true}
-  dark
-/>
-```
-
-**Target 2 — WhatsApp export `formatPlayerLine` (lines 817-822):**
-**Current:**
 ```typescript
-const formatPlayerLine = (p: Player | null, slot: number, captainId: string | null): string => {
-  if (!p) return `${slot}. Unfilled`
-  const captainBadge = captainId === p.id ? ' (C)' : ''
-  const caps = p.total_caps ?? 0
-  return `${slot}. ${p.name}${captainBadge} (${caps})`
-}
+function PoolSheet({ teamName, unassigned, availabilityMap, selectedPlayerIds, playerTypeOptions, onAssign, onOpenOverlay, onClose }: PoolSheetProps) {
 ```
-**New — conditionally include caps:**
+
+**Target 5 — Add the blue dot next to the player name in the PoolSheet render (lines 367-371):**
+
+**Current (lines 367-371):**
+```tsx
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, color: '#111827', whiteSpace: 'normal', wordBreak: 'break-word' }}>{p.name}</div>
+                    <div style={{ fontSize: 11, color: '#6B7280', whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                      {p.primary_position ?? 'Unspecified'} · {p.player_type}
+                    </div>
+                  </div>
+```
+
+**New — wrap the name in a flex container and add the dot:**
+```tsx
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: '#111827', whiteSpace: 'normal', wordBreak: 'break-word' }}>{p.name}</span>
+                      {selectedPlayerIds.has(p.id) && (
+                        <div
+                          style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', flexShrink: 0 }}
+                          title="Selected for another team"
+                        />
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#6B7280', whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                      {p.primary_position ?? 'Unspecified'} · {p.player_type}
+                    </div>
+                  </div>
+```
+
+---
+
+### File 3: `src/pages/Grid.tsx` — Add team_selections fetch + blue dot on player names
+
+**Target 1 — Add `team_selections` fetch to the `fetchAll` callback (after line 139, before the `if (attRes.error)` check):**
+
+**Current (lines 126-143):**
 ```typescript
-const formatPlayerLine = (p: Player | null, slot: number, captainId: string | null): string => {
-  if (!p) return `${slot}. Unfilled`
-  const captainBadge = captainId === p.id ? ' (C)' : ''
-  const showCaps = clubSettings?.show_caps_on_exports ?? true
-  const capsString = showCaps ? ` (${p.total_caps ?? 0})` : ''
-  return `${slot}. ${p.name}${captainBadge}${capsString}`
-}
+    const [attRes, avRes] = await Promise.all([
+      currentWeekId
+        ? supabase
+            .from('training_attendance')
+            .select('player_id, attended')
+            .eq('week_id', currentWeekId)
+            .in('player_id', Array.isArray(playerIds) ? playerIds : [])
+            .eq('attended', true)
+        : Promise.resolve({ data: [], error: null }),
+      supabase
+        .from('availability_responses')
+        .select('player_id, week_id, availability')
+        .in('week_id', Array.isArray(weekIds) ? weekIds : [])
+        .in('player_id', Array.isArray(playerIds) ? playerIds : []),
+    ])
+
+    if (attRes.error) { setError(attRes.error.message); setLoading(false); return }
+    if (avRes.error) { setError(avRes.error.message); setLoading(false); return }
+```
+
+**New — add `team_selections` to the `Promise.all` and add a new state variable:**
+
+First, add a new state variable after line 71 (`const [availabilityMap, setAvailabilityMap] = ...`):
+```typescript
+  const [selectedPlayerIds, setSelectedPlayerIds] = useState<Set<string>>(new Set())
+```
+
+Then update the `Promise.all` to include the selections fetch:
+```typescript
+    const [attRes, avRes, selRes] = await Promise.all([
+      currentWeekId
+        ? supabase
+            .from('training_attendance')
+            .select('player_id, attended')
+            .eq('week_id', currentWeekId)
+            .in('player_id', Array.isArray(playerIds) ? playerIds : [])
+            .eq('attended', true)
+        : Promise.resolve({ data: [], error: null }),
+      supabase
+        .from('availability_responses')
+        .select('player_id, week_id, availability')
+        .in('week_id', Array.isArray(weekIds) ? weekIds : [])
+        .in('player_id', Array.isArray(playerIds) ? playerIds : []),
+      currentWeekId
+        ? supabase
+            .from('team_selections')
+            .select('player_order')
+            .eq('week_id', currentWeekId)
+        : Promise.resolve({ data: [], error: null }),
+    ])
+
+    if (attRes.error) { setError(attRes.error.message); setLoading(false); return }
+    if (avRes.error) { setError(avRes.error.message); setLoading(false); return }
+    if (selRes.error) { setError(selRes.error.message); setLoading(false); return }
+```
+
+Then add the Set computation after the availability map block (after line 157 `setAvailabilityMap(avMap)`):
+```typescript
+    // Build selected player IDs Set from all team selections
+    const ids = new Set<string>()
+    for (const sel of (selRes.data ?? [])) {
+      for (const pid of (sel.player_order ?? [])) {
+        if (pid !== null) ids.add(pid)
+      }
+    }
+    setSelectedPlayerIds(ids)
+```
+
+**Target 2 — Add the blue dot next to the player name in the table (lines 345-347):**
+
+**Current (lines 345-347):**
+```tsx
+                    <span style={{ fontSize: 13, fontWeight: 500, color: '#111827' }}>{row.playerName}</span>
+```
+
+**New — wrap in a flex container and add the dot:**
+```tsx
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 13, fontWeight: 500, color: '#111827' }}>{row.playerName}</span>
+                      {selectedPlayerIds.has(row.playerId) && (
+                        <div
+                          style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', flexShrink: 0 }}
+                          title="Selected for a team this week"
+                        />
+                      )}
+                    </div>
 ```
 
 ---
 
 ## ✅ Acceptance Criteria
 
-- [ ] Migration `035_add_show_caps_setting.sql` exists and adds `show_caps_on_exports boolean DEFAULT true` to `club_settings`
-- [ ] `ClubSettings` TypeScript interface includes `show_caps_on_exports?: boolean`
-- [ ] Club Settings page shows a new toggle "Show Player Caps on Team Exports" under the Availability Form section
-- [ ] Toggle state persists on save and survives page refresh
-- [ ] When toggled OFF, WhatsApp export shows: `1. Jonny Wilkinson` (no caps)
-- [ ] When toggled ON, WhatsApp export shows: `1. Jonny Wilkinson (91)`
-- [ ] When toggled OFF, PDF export shows: `Jonny Wilkinson` (no caps)
-- [ ] When toggled ON, PDF export shows: `Jonny Wilkinson (91)`
-- [ ] Captain badge `(C)` still appears regardless of caps toggle
-- [ ] Empty slots still show "Unfilled" regardless of caps toggle
+- [ ] `useSelectionBoard.ts` exposes a `selectedPlayerIds: Set<string>` in its return type
+- [ ] `SelectionBoard.tsx` destructures `selectedPlayerIds` from the hook and passes it to `PoolSheet`
+- [ ] In the PoolSheet (Add Player modal), any player who is already assigned to ANY team shows a blue dot (`●`) next to their name
+- [ ] `Grid.tsx` fetches `team_selections` for the current week and computes a `selectedPlayerIds` Set
+- [ ] In the Availability Grid, any player who is assigned to any team shows a blue dot (`●`) next to their name
+- [ ] Removing a player from all teams immediately removes the blue dot in both views (no page refresh needed for SelectionBoard; Grid requires re-fetch)
+- [ ] The dot uses inline styles (`width: 8, height: 8, borderRadius: '50%', background: '#3B82F6'`) matching the existing codebase style
 - [ ] `npm run build` passes with zero TypeScript errors
 
 ---
 
 ## ⚠️ Edge Cases (Already Handled)
 
-1. **`clubSettings` not loaded yet**: Fallback `?? true` in both exports ensures caps still show by default during loading
-2. **`total_caps` is null/undefined**: `?? 0` fallback already exists in the 19.3 code — unchanged
-3. **Captain + caps**: `(C)` always appears before caps — unchanged from 19.3
-4. **No active team**: `handleWhatsAppExport` returns early at line 809 — unchanged
-5. **Migration on existing clubs**: `DEFAULT true` means no club loses caps on deploy
+1. **No active week in Grid.tsx**: If `currentWeekId` is null, the `team_selections` fetch is skipped (`Promise.resolve({ data: [], error: null })`) and `selectedPlayerIds` remains an empty Set — no dots shown.
+2. **No team selections exist**: `selRes.data` will be an empty array, the loop produces an empty Set — no dots shown. Correct behavior.
+3. **Player is on multiple teams**: The Set deduplicates automatically — the dot appears once. Correct.
+4. **`player_order` contains null values**: The `if (pid !== null)` guard in the Grid.tsx loop and the `.filter((id): id is string => id !== null)` in `useSelectionBoard.ts` both handle this.
+5. **SelectionBoard reactivity**: The `selectedPlayerIds` is a `useMemo` dependent on `selections`. When `assignPlayer` or `removePlayer` updates `selections`, the Set recomputes and the dot appears/disappears immediately without a page refresh.
+6. **Grid.tsx does NOT auto-refresh on selection changes**: The Grid fetches data once on mount via `fetchAll`. If a coach assigns a player after the Grid has loaded, they'd need to refresh the page to see the dot. This is acceptable — the Grid is a dashboard view, not a real-time tool. (The Selection Board is the real-time tool and does update instantly.)
 
 ---
 
 ## 🚀 Implementation Order
 
-1. Create `supabase/migrations/035_add_show_caps_setting.sql`
-2. Update `ClubSettings` interface in `src/lib/supabase.ts`
-3. Add toggle to `src/pages/ClubSettings.tsx` (state + sync + persist + UI)
-4. Add `showCaps` prop to `src/components/TeamSheetPDF.tsx`
-5. Add `showCaps` prop to `src/components/PDFDownloadLink.tsx`
-6. Wire up both exports in `src/components/SelectionBoard.tsx`
-7. Run `npm run build` to verify zero TypeScript errors
-8. Run migration against local/remote database
+1. **`src/hooks/useSelectionBoard.ts`**: Add `selectedPlayerIds` to the return interface, compute it with `useMemo`, add to return object
+2. **`src/components/SelectionBoard.tsx`**: Destructure `selectedPlayerIds`, pass to `PoolSheet`, update `PoolSheetProps`, add dot to player name render
+3. **`src/pages/Grid.tsx`**: Add `selectedPlayerIds` state, add `team_selections` fetch to `Promise.all`, compute the Set, add dot to player name cell
+4. Run `npm run build` to verify zero TypeScript errors
+5. Manual test: Assign a player to 1st XV → verify dot appears on Grid and in 2nd XV's Add Player pool
+6. Manual test: Remove player from 1st XV → verify dot disappears from 2nd XV's Add Player pool (Grid requires refresh)
