@@ -387,81 +387,79 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
     if (!activeWeekId) return
 
     const squadSize = clubSettings?.default_squad_size ?? 22
-    const prevSelections = [...selections]
-    const existing = findPlayerTeam(playerId)
 
-    // ── Step 1: Remove player from any existing team ──────────────────────
-    let newSelections = selections.map(s => {
-      if (existing && s.week_team_id === existing.teamId) {
-        return { ...s, player_order: s.player_order.filter(id => id !== playerId) }
-      }
-      return s
-    })
+    setSelections(prevSelections => {
+      const existingSel = prevSelections.find(s => s.player_order?.includes(playerId))
+      const existing = existingSel
+        ? { teamId: existingSel.week_team_id, order: existingSel.player_order }
+        : null
 
-    const targetSel = newSelections.find(s => s.week_team_id === teamId)
-    if (!targetSel) {
-      // No selection exists yet — create one with just this player
-      newSelections = [
-        ...newSelections,
-        {
-          id:            `optimistic-${teamId}`,
-          week_id:       activeWeekId,
-          week_team_id:  teamId,
-          player_order:  [playerId],
-          captain_id:    null,
-          saved_at:      new Date().toISOString(),
-          created_at:    new Date().toISOString(),
-          updated_at:    new Date().toISOString(),
-        } as TeamSelection,
-      ]
-    } else {
-      const currentOrder = targetSel.player_order ?? []
-      const trimmed = trimTrailingNulls(currentOrder)
+      let newSelections = prevSelections.map(s => {
+        if (existing && s.week_team_id === existing.teamId) {
+          return { ...s, player_order: s.player_order.filter(id => id !== playerId) }
+        }
+        return s
+      })
 
-      // ── Capacity Check 1: Append if room ──────────────────────────────
-      if (trimmed.length < squadSize) {
-        newSelections = newSelections.map(s =>
-          s.week_team_id === teamId
-            ? { ...s, player_order: [...trimmed, playerId] }
-            : s
-        )
+      const targetSel = newSelections.find(s => s.week_team_id === teamId)
+      if (!targetSel) {
+        newSelections = [
+          ...newSelections,
+          {
+            id:           `optimistic-${teamId}`,
+            week_id:      activeWeekId,
+            week_team_id: teamId,
+            player_order: [playerId],
+            captain_id:   null,
+            saved_at:     new Date().toISOString(),
+            created_at:   new Date().toISOString(),
+            updated_at:   new Date().toISOString(),
+          } as TeamSelection,
+        ]
       } else {
-        // ── Capacity Check 2: Backfill null gaps ────────────────────────
-        const gapIndex = currentOrder.slice(0, squadSize).indexOf(null)
-        if (gapIndex !== -1) {
-          const newOrder = [...currentOrder]
-          newOrder[gapIndex] = playerId
+        const currentOrder = targetSel.player_order ?? []
+        const trimmed = trimTrailingNulls(currentOrder)
+
+        if (trimmed.length < squadSize) {
           newSelections = newSelections.map(s =>
-            s.week_team_id === teamId
-              ? { ...s, player_order: newOrder }
-              : s
+            s.week_team_id === teamId ? { ...s, player_order: [...trimmed, playerId] } : s
           )
         } else {
-          // ── Capacity Check 3: Team is completely full ─────────────────
-          flashToast('Team is full (maximum squad size reached)')
-          return
+          const gapIndex = currentOrder.slice(0, squadSize).indexOf(null)
+          if (gapIndex !== -1) {
+            const newOrder = [...currentOrder]
+            newOrder[gapIndex] = playerId
+            newSelections = newSelections.map(s =>
+              s.week_team_id === teamId ? { ...s, player_order: newOrder } : s
+            )
+          } else {
+            flashToast('Team is full (maximum squad size reached)')
+            return prevSelections
+          }
         }
       }
-    }
 
-    setSelections(newSelections)
+      setTimeout(async () => {
+        try {
+          if (existing) {
+            const updatedOrder = existing.order.filter(id => id !== playerId)
+            await upsertSelection(existing.teamId, { player_order: updatedOrder })
+          }
+          const currentOrder = newSelections.find(s => s.week_team_id === teamId)?.player_order ?? [playerId]
+          await upsertSelection(teamId, { player_order: currentOrder })
+          flashSaved()
+        } catch (err) {
+          console.error('assignPlayer error:', err)
+          setSelections(prevSelections)
+          flashError()
+          setError('Save failed')
+        }
+      }, 0)
 
-    try {
-      if (existing) {
-        const updatedOrder = existing.order.filter(id => id !== playerId)
-        await upsertSelection(existing.teamId, { player_order: updatedOrder })
-      }
-      const currentOrder = newSelections.find(s => s.week_team_id === teamId)?.player_order ?? [playerId]
-      await upsertSelection(teamId, { player_order: currentOrder })
-      flashSaved()
-    } catch (err) {
-      console.error('assignPlayer error:', err)
-      setSelections(prevSelections)
-      flashError()
-      setError('Save failed')
-    }
+      return newSelections
+    })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWeekId, selections, allPlayers, clubSettings])
+  }, [activeWeekId, clubSettings])
 
   // ── Mutation: removePlayer ────────────────────────────────────────────────
 
