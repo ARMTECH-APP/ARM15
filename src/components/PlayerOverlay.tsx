@@ -228,7 +228,12 @@ export default function PlayerOverlay({
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', padding: '16px 16px 12px' }}>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: '#fff' }}>{player.name}</div>
+            <div style={{ fontSize: 18, fontWeight: 700, color: '#fff', display: 'flex', alignItems: 'center', gap: 6 }}>
+              {player.name}
+              {selectionNote && selectionNote.trim().length > 0 && (
+                <span title={selectionNote.trim()} style={{ fontSize: 16, cursor: 'default', flexShrink: 0, lineHeight: 1 }}>💬</span>
+              )}
+            </div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.38)', marginTop: 2 }}>
               {primaryPos ?? 'Unspecified'}{slot ? ` · Slot ${slot}` : ''}
             </div>

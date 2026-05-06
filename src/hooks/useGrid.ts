@@ -17,10 +17,14 @@ export interface GridWeek {
 // 2D lookup: availabilityMatrix[playerId][weekId] = Availability | null
 export type AvailabilityMatrix = Record<string, Record<string, Availability | null>>
 
+// 2D lookup: noteMatrix[playerId][weekId] = availability_note | null
+export type NoteMatrix = Record<string, Record<string, string | null>>
+
 interface UseGridResult {
   players: GridPlayer[]
   weeks: GridWeek[]
   matrix: AvailabilityMatrix
+  noteMatrix: NoteMatrix
   loading: boolean
   error: string | null
   refetch: () => void
@@ -92,7 +96,7 @@ export function useGrid(): UseGridResult {
 
     const { data: respData, error: respError } = await supabase
       .from('availability_responses')
-      .select('player_id, week_id, availability')
+      .select('player_id, week_id, availability, availability_note')
       .in('player_id', Array.isArray(playerIds) ? playerIds : [])
       .in('week_id', Array.isArray(weekIds) ? weekIds : [])
       .order('created_at', { ascending: true })
@@ -124,5 +128,14 @@ export function useGrid(): UseGridResult {
     return m
   }, [responses])
 
-  return { players, weeks, matrix, loading, error, refetch: fetchAll }
+  const noteMatrix = useMemo<NoteMatrix>(() => {
+    const m: NoteMatrix = {}
+    for (const r of responses) {
+      if (!m[r.player_id]) m[r.player_id] = {}
+      m[r.player_id][r.week_id] = r.availability_note ?? null
+    }
+    return m
+  }, [responses])
+
+  return { players, weeks, matrix, noteMatrix, loading, error, refetch: fetchAll }
 }

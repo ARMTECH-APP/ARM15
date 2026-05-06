@@ -24,6 +24,7 @@ interface AvailabilityRow {
   totalSessions: number
   currentAvailability: Availability | null
   nextAvailability: Availability | null
+  currentNote: string | null
 }
 
 const STATUS_CONFIG: Record<Availability, { bg: string; color: string; label: string }> = {
@@ -69,6 +70,7 @@ export default function Grid() {
   const [attendanceCounts, setAttendanceCounts] = useState<Record<string, number>>({})
   // availability: Record<`${playerId}:${weekId}`, Availability>
   const [availabilityMap, setAvailabilityMap] = useState<Record<string, Availability>>({})
+  const [notesMap, setNotesMap] = useState<Record<string, string | null>>({})
   const [selectedPlayerIds, setSelectedPlayerIds] = useState<Set<string>>(new Set())
   const [showInactive, setShowInactive] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -116,6 +118,7 @@ export default function Grid() {
     if (fetchedPlayers.length === 0 || fetchedWeeks.length === 0) {
       setAttendanceCounts({})
       setAvailabilityMap({})
+      setNotesMap({})
       setLoading(false)
       return
     }
@@ -135,7 +138,7 @@ export default function Grid() {
         : Promise.resolve({ data: [], error: null }),
       supabase
         .from('availability_responses')
-        .select('player_id, week_id, availability')
+        .select('player_id, week_id, availability, availability_note')
         .in('week_id', Array.isArray(weekIds) ? weekIds : [])
         .in('player_id', Array.isArray(playerIds) ? playerIds : []),
       currentWeekId
@@ -157,12 +160,15 @@ export default function Grid() {
     }
     setAttendanceCounts(counts)
 
-    // Build availability map
+    // Build availability map and notes map
     const avMap: Record<string, Availability> = {}
+    const noteMap: Record<string, string | null> = {}
     for (const row of avRes.data ?? []) {
       avMap[`${row.player_id}:${row.week_id}`] = row.availability
+      noteMap[`${row.player_id}:${row.week_id}`] = row.availability_note ?? null
     }
     setAvailabilityMap(avMap)
+    setNotesMap(noteMap)
 
     // Build selected player IDs Set from all team selections
     const ids = new Set<string>()
@@ -192,8 +198,9 @@ export default function Grid() {
       totalSessions,
       currentAvailability: currentWeekId ? (availabilityMap[`${p.id}:${currentWeekId}`] ?? null) : null,
       nextAvailability: nextWeekId ? (availabilityMap[`${p.id}:${nextWeekId}`] ?? null) : null,
+      currentNote: currentWeekId ? (notesMap[`${p.id}:${currentWeekId}`] ?? null) : null,
     }))
-  }, [visiblePlayers, weeks, attendanceCounts, availabilityMap, totalSessions])
+  }, [visiblePlayers, weeks, attendanceCounts, availabilityMap, notesMap, totalSessions])
 
   const currentWeek = weeks[0] ?? null
   const nextWeek = weeks[1] ?? null
@@ -362,6 +369,9 @@ export default function Grid() {
                   }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span style={{ fontSize: 13, fontWeight: 500, color: '#111827' }}>{row.playerName}</span>
+                      {row.currentNote && row.currentNote.trim().length > 0 && (
+                        <span title={row.currentNote.trim()} style={{ fontSize: 13, cursor: 'default', flexShrink: 0, lineHeight: 1 }}>💬</span>
+                      )}
                       {selectedPlayerIds.has(row.playerId) && (
                         <div
                           style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', flexShrink: 0 }}
