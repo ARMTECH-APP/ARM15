@@ -8,7 +8,7 @@
 // Layout: Header → TeamTabs → BoardScrollArea → AddPlayersPill (fixed)
 // Drag: dnd-kit PointerSensor + TouchSensor + DragOverlay ghost
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, memo } from 'react'
 import {
   DndContext,
   DragOverlay,
@@ -613,7 +613,7 @@ interface BoardContentProps {
   defaultSquadSize: number
 }
 
-function BoardContent({ team, availabilityMap, sheetOpen, onTapPlayer, onRemove, defaultSquadSize }: BoardContentProps) {
+const BoardContent = memo(function BoardContent({ team, availabilityMap, sheetOpen, onTapPlayer, onRemove, defaultSquadSize }: BoardContentProps) {
   const { weekTeam, players, captainId } = team
   const startersCount = weekTeam.starters_count ?? 15
   const benchCount    = Math.max(0, defaultSquadSize - startersCount)
@@ -675,7 +675,7 @@ function BoardContent({ team, availabilityMap, sheetOpen, onTapPlayer, onRemove,
       <div style={{ height: PILL_H + BOTTOM_NAV_H }} />
     </>
   )
-}
+})
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 

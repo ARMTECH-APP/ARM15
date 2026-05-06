@@ -31,8 +31,7 @@ interface UseWeeksResult {
     warnings: CloseWeekWarning[]
     error: string | null
   }>
-  updateMatchScore: (weekTeamId: string, score_for: number | null, score_against: number | null) => Promise<void>
-  updateMatchReport: (weekTeamId: string, match_report: string | null) => Promise<void>
+  updateMatchDetails: (weekTeamId: string, patch: Partial<Pick<WeekTeam, 'score_for' | 'score_against' | 'match_report'>>) => Promise<void>
 }
 
 export interface CreateWeekParams {
@@ -210,35 +209,24 @@ export function useWeeks(): UseWeeksResult {
     [weeks, fetchWeeks]
   )
 
-  const updateMatchScore = async (
-    weekTeamId: string,
-    score_for: number | null,
-    score_against: number | null,
-  ) => {
-    if (!activeClubId) {
-      console.error('activeClubId is null - cannot update match score')
-      return
-    }
-    await supabase
-      .from('week_teams')
-      .update({ score_for, score_against, club_id: activeClubId })
-      .eq('id', weekTeamId)
-      .eq('club_id', activeClubId)
-    await fetchWeeks()
-  }
-
-  const updateMatchReport = async (weekTeamId: string, match_report: string | null) => {
-    if (!activeClubId) {
-      console.error('activeClubId is null - cannot update match report')
-      return
-    }
-    await supabase
-      .from('week_teams')
-      .update({ match_report, club_id: activeClubId })
-      .eq('id', weekTeamId)
-      .eq('club_id', activeClubId)
-    await fetchWeeks()
-  }
+  const updateMatchDetails = useCallback(
+    async (
+      weekTeamId: string,
+      patch: Partial<Pick<WeekTeam, 'score_for' | 'score_against' | 'match_report'>>,
+    ) => {
+      if (!activeClubId) {
+        console.error('activeClubId is null - cannot update match details')
+        return
+      }
+      await supabase
+        .from('week_teams')
+        .update({ ...patch, club_id: activeClubId })
+        .eq('id', weekTeamId)
+        .eq('club_id', activeClubId)
+      await fetchWeeks()
+    },
+    [fetchWeeks, activeClubId],
+  )
 
   const openWeeks   = weeks.filter(w => w.status === 'Open')
   const closedWeeks = weeks.filter(w => w.status === 'Closed')
@@ -249,6 +237,6 @@ export function useWeeks(): UseWeeksResult {
     loading, error, refetch: fetchWeeks,
     availabilityCounts,
     createWeek, updateWeek, closeWeek,
-    updateMatchScore, updateMatchReport,
+    updateMatchDetails,
   }
 }

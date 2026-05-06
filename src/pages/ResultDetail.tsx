@@ -297,11 +297,10 @@ interface TeamResultCardProps {
   weekId: string
   team: WeekTeam
   players: Player[]
-  onScoreSave: (weekTeamId: string, sf: number | null, sa: number | null) => Promise<void>
-  onReportSave: (weekTeamId: string, report: string | null) => Promise<void>
+  onSaveMatchDetails: (weekTeamId: string, patch: Partial<Pick<WeekTeam, 'score_for' | 'score_against' | 'match_report'>>) => Promise<void>
 }
 
-function TeamResultCard({ weekId, team, players, onScoreSave, onReportSave }: TeamResultCardProps) {
+function TeamResultCard({ weekId, team, players, onSaveMatchDetails }: TeamResultCardProps) {
   const { loading: eventsLoading, saving, fetchMatchEvents, saveMatchEvents, saveAward, getTeamStats, getPlayerCounts, getAwardWinner } = useMatchEvents()
 
   const [scoreFor,     setScoreFor]     = useState<string>(team.score_for?.toString() ?? '')
@@ -329,8 +328,7 @@ function TeamResultCard({ weekId, team, players, onScoreSave, onReportSave }: Te
     setScoreSaving(true)
     const sf = scoreFor     !== '' ? parseInt(scoreFor,     10) : null
     const sa = scoreAgainst !== '' ? parseInt(scoreAgainst, 10) : null
-    await onScoreSave(team.id, sf, sa)
-    await onReportSave(team.id, report.trim() || null)
+    await onSaveMatchDetails(team.id, { score_for: sf, score_against: sa, match_report: report.trim() || null })
     setScoreSaving(false)
   }
 
@@ -479,7 +477,7 @@ const RUGBY_POSITIONS: Record<number, string> = {
 export default function ResultDetail() {
   const { weekId } = useParams<{ weekId: string }>()
   const navigate   = useNavigate()
-  const { weeks, updateMatchScore, updateMatchReport } = useWeeks()
+  const { weeks, updateMatchDetails } = useWeeks()
   const { clubSettings } = useClubSettings()
 
   const week = weeks.find(w => w.id === weekId)
@@ -598,8 +596,7 @@ export default function ResultDetail() {
           weekId={week.id}
           team={team}
           players={teamPlayers[team.id] ?? []}
-          onScoreSave={updateMatchScore}
-          onReportSave={updateMatchReport}
+          onSaveMatchDetails={updateMatchDetails}
         />
       ))}
     </div>
