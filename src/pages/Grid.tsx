@@ -3,10 +3,9 @@
 
 import { useState, useMemo, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
-import type { Player, Position } from '../lib/supabase'
+import type { Player, Position, Availability } from '../lib/supabase'
 import { useGrid } from '../hooks/useGrid'
 import PlayerFormSheet from '../components/PlayerFormSheet'
-import PlayerOverlay from '../components/PlayerOverlay'
 
 const FORWARDS: Position[] = ['Prop', 'Hooker', 'Lock', 'Flanker', 'Number 8']
 const BACKS: Position[] = ['Scrum-half', 'Fly-half', 'Centre', 'Wing', 'Fullback']
@@ -28,16 +27,13 @@ function formatDate(dateStr: string): string {
 
 
 export default function Grid() {
-  const { players, weeks, matrix, noteMatrix, selectionLookup, loading, error, refetch } = useGrid()
+  const { players, weeks, matrix, noteMatrix, auditMatrix, selectionLookup, loading, error, refetch, updateAvailability } = useGrid()
 
   const [posFilter, setPosFilter] = useState<PosFilter>('all')
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null)
   const [profilePlayer, setProfilePlayer] = useState<Player | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
-  const [overlayPlayer, setOverlayPlayer] = useState<Player | null>(null)
-  const [overlayLoading, setOverlayLoading] = useState(false)
-  const [overlayWeek, setOverlayWeek] = useState<{ id: string; label: string } | null>(null)
-  const [overlayNote, setOverlayNote] = useState<string | null>(null)
+  const [overrideTarget, setOverrideTarget] = useState<{ playerId: string; playerName: string; weekId: string; weekLabel: string } | null>(null)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportWeekId, setExportWeekId] = useState<string>('')
   const [exportSelected, setExportSelected] = useState<Set<string>>(new Set())
@@ -58,6 +54,11 @@ export default function Grid() {
     setExportSelected(new Set(exportMissing.map(p => p.id)))
   }, [exportMissing])
 
+  useEffect(() => {
+    document.body.style.overflow = overrideTarget ? 'hidden' : ''
+    return () => { document.body.style.overflow = '' }
+  }, [overrideTarget])
+
   async function openProfile(playerId: string) {
     setSelectedPlayerId(playerId)
     setProfileLoading(true)
@@ -73,24 +74,18 @@ export default function Grid() {
     setProfileLoading(false)
   }
 
-  async function openCellOverlay(playerId: string, weekId: string) {
-    const week = weeks.find(w => w.id === weekId)
-    const note = noteMatrix[playerId]?.[weekId] ?? null
-    setOverlayWeek(week ? { id: week.id, label: week.label } : null)
-    setOverlayNote(note)
-    setOverlayLoading(true)
-    setOverlayPlayer(null)
-    const { data } = await supabase.from('players').select('*').eq('id', playerId).single()
-    setOverlayPlayer((data as Player) ?? null)
-    setOverlayLoading(false)
+  function openOverride(playerId: string, playerName: string, weekId: string, weekLabel: string) {
+    setOverrideTarget({ playerId, playerName, weekId, weekLabel })
   }
 
-  function closeOverlay() {
-    setOverlayPlayer(null)
-    setOverlayLoading(false)
-    setOverlayWeek(null)
-    setOverlayNote(null)
+  function closeOverride() {
+    setOverrideTarget(null)
     refetch()
+  }
+
+  async function handleStatusOverride(status: Availability) {
+    if (!overrideTarget) return
+    await updateAvailability(overrideTarget.playerId, overrideTarget.weekId, status)
   }
 
   function openExport() {
@@ -325,7 +320,7 @@ export default function Grid() {
                     return (
                       <td
                         key={week.id}
-                        onClick={() => openCellOverlay(player.id, week.id)}
+                        onClick={() => openOverride(player.id, player.name, week.id, week.label)}
                         style={{
                           borderBottom: '1px solid #E5E7EB',
                           borderRight: '1px solid #F3F4F6',
@@ -339,7 +334,7 @@ export default function Grid() {
                           {style ? (
                             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                               <span
-                                onClick={(e) => { e.stopPropagation(); openCellOverlay(player.id, week.id) }}
+                                onClick={(e) => { e.stopPropagation(); openOverride(player.id, player.name, week.id, week.label) }}
                                 style={{
                                   display: 'inline-block', padding: '3px 8px', borderRadius: 6,
                                   background: style.bg, color: style.color,
@@ -405,42 +400,93 @@ export default function Grid() {
         />
       )}
 
-      {/* Cell overlay loading spinner */}
-      {overlayLoading && (
-        <div style={{
-          position: 'fixed', inset: 0,
-          background: 'rgba(0,0,0,0.4)',
-          zIndex: 200,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>
-          <div style={{ background: '#111', borderRadius: 12, padding: 24 }}>
-            <div style={{
-              width: 32, height: 32,
-              border: '3px solid #333',
-              borderTopColor: '#0062F4',
-              borderRadius: '50%',
-              animation: 'spin 0.8s linear infinite',
-            }} />
-            <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-          </div>
-        </div>
-      )}
+      {/* Quick Override Sheet — badge/cell click */}
+      {overrideTarget && (() => {
+        const { playerId, playerName, weekId, weekLabel } = overrideTarget
+        const currentStatus = matrix[playerId]?.[weekId] ?? null
+        const note = noteMatrix[playerId]?.[weekId] ?? null
+        const audit = auditMatrix[playerId]?.[weekId] ?? null
+        const hasNote = note !== null && note.trim().length > 0
+        return (
+          <div
+            onClick={closeOverride}
+            style={{
+              position: 'fixed', inset: 0,
+              background: 'rgba(0,0,0,0.5)',
+              zIndex: 200,
+              display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
+            }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              style={{
+                background: '#FFFFFF',
+                borderRadius: '16px 16px 0 0',
+                padding: '20px 20px 40px',
+                width: '100%',
+                maxWidth: 520,
+                boxSizing: 'border-box',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: '#111827' }}>
+                    Availability for {playerName}
+                  </div>
+                  <div style={{ fontSize: 13, color: '#6B7280', marginTop: 2 }}>{weekLabel}</div>
+                </div>
+                <button
+                  onClick={closeOverride}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 22, color: '#6B7280', lineHeight: 1, padding: 4 }}
+                  aria-label="Close"
+                >
+                  ×
+                </button>
+              </div>
 
-      {/* Cell overlay — badge/cell click opens PlayerOverlay for override */}
-      {!overlayLoading && overlayPlayer && (
-        <PlayerOverlay
-          player={overlayPlayer}
-          slot={null}
-          isCaptain={false}
-          availabilityResponse={null}
-          lastTeam={null}
-          lastPlayed={null}
-          weekLabel={overlayWeek?.label ?? null}
-          weekNote={overlayNote ?? undefined}
-          onSetCaptain={() => {}}
-          onClose={closeOverlay}
-        />
-      )}
+              {hasNote && (
+                <div style={{ background: '#FEF9C3', borderRadius: 10, borderLeft: '3px solid #EAB308', padding: '10px 12px', marginBottom: 16 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: '#92400E', marginBottom: 4, fontStyle: 'italic' }}>Player Note</div>
+                  <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5, fontStyle: 'italic' }}>{note!.trim()}</div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+                {([
+                  { label: 'Available' as Availability, textColor: '#15803D', activeBg: '#DCFCE7', borderColor: '#86EFAC' },
+                  { label: 'TBC' as Availability, textColor: '#B45309', activeBg: '#FEF3C7', borderColor: '#FCD34D' },
+                  { label: 'Unavailable' as Availability, textColor: '#B91C1C', activeBg: '#FEE2E2', borderColor: '#FCA5A5' },
+                ]).map(({ label, textColor, activeBg, borderColor }) => {
+                  const isActive = currentStatus === label
+                  return (
+                    <button
+                      key={label}
+                      onClick={() => handleStatusOverride(label)}
+                      style={{
+                        width: '100%', padding: '13px 16px', borderRadius: 10,
+                        border: `${isActive ? '3px' : '1.5px'} solid ${borderColor}`,
+                        background: isActive ? activeBg : '#FFFFFF',
+                        color: textColor, fontSize: 15, fontWeight: 700,
+                        cursor: 'pointer', textAlign: 'center',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div style={{ fontSize: 11, color: '#9CA3AF', textAlign: 'center' }}>
+                {audit?.overridden_by_email
+                  ? `Last updated by ${audit.overridden_by_email}`
+                  : currentStatus
+                  ? 'Updated by player'
+                  : 'No previous record'}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Export Availability modal */}
       {exportOpen && (
