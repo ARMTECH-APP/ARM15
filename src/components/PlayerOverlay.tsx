@@ -142,8 +142,10 @@ export default function PlayerOverlay({
     let cancelled = false
     setTotalCaps(null)
     supabase.rpc('calculate_player_caps', { p_player_id: player.id })
-      .then(({ data }) => { if (!cancelled && data !== null) setTotalCaps(data) })
-      .catch(err => console.error('Failed to fetch caps:', err))
+      .then(
+        ({ data }) => { if (!cancelled && data !== null) setTotalCaps(data) },
+        (err: unknown) => console.error('Failed to fetch caps:', err)
+      )
     return () => { cancelled = true }
   }, [player.id])
 
