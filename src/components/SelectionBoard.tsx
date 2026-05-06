@@ -367,6 +367,7 @@ function PoolSheet({ teamName, unassigned, availabilityMap, selectedPlayerIds, p
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span style={{ fontSize: 14, fontWeight: 700, color: '#111827', whiteSpace: 'normal', wordBreak: 'break-word' }}>{p.name}</span>
+                      {(() => { const note = availabilityMap[p.id]?.availability_note; return note && note.trim().length > 0 ? <span title={note.trim()} style={{ fontSize: 14, cursor: 'default', flexShrink: 0, lineHeight: 1 }}>💬</span> : null })()}
                       {selectedPlayerIds.has(p.id) && (
                         <div
                           style={{ width: 8, height: 8, borderRadius: '50%', background: '#3B82F6', flexShrink: 0 }}
