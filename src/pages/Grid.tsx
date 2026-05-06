@@ -425,55 +425,54 @@ export default function Grid() {
               style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 200 }}
             />
             <div style={{
-              position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 201,
+              position: 'fixed', top: '50%', left: '50%',
+              transform: 'translate(-50%, -50%)',
+              zIndex: 201,
               background: '#FFFFFF',
-              borderTopLeftRadius: 20, borderTopRightRadius: 20,
-              maxHeight: '80dvh', overflowY: 'auto', overscrollBehavior: 'contain',
+              borderRadius: 16,
+              width: 'calc(100% - 48px)', maxWidth: 340,
+              overflow: 'hidden',
+              boxShadow: '0 20px 60px rgba(0,0,0,0.25)',
             }}>
               {/* Header */}
               <div style={{
-                position: 'sticky', top: 0, zIndex: 1,
                 background: '#FFFFFF',
                 borderBottom: '1px solid #E5E7EB',
-                padding: '16px 20px',
+                padding: '14px 16px',
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               }}>
                 <div>
-                  <div style={{ fontSize: 17, fontWeight: 700, color: '#111827' }}>{playerName}</div>
-                  <div style={{ fontSize: 13, color: '#6B7280', marginTop: 2 }}>{weekLabel}</div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: '#111827' }}>{playerName}</div>
+                  <div style={{ fontSize: 12, color: '#6B7280', marginTop: 2 }}>{weekLabel}</div>
                 </div>
                 <button
                   onClick={closeOverride}
                   style={{
                     background: '#F3F4F6', border: 'none', borderRadius: '50%',
-                    width: 32, height: 32, cursor: 'pointer', flexShrink: 0,
+                    width: 28, height: 28, cursor: 'pointer', flexShrink: 0,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                   }}
                   aria-label="Close"
                 >
-                  <X size={16} color="#6B7280" />
+                  <X size={14} color="#6B7280" />
                 </button>
               </div>
 
               {/* Body */}
-              <div style={{ padding: '20px' }}>
+              <div style={{ padding: '14px 16px' }}>
                 {hasNote && (
                   <div style={{
-                    background: '#FFFBEB', borderRadius: 10, borderLeft: '3px solid #F59E0B',
-                    padding: '10px 14px', marginBottom: 20,
+                    background: '#FFFBEB', borderRadius: 8, borderLeft: '3px solid #F59E0B',
+                    padding: '8px 12px', marginBottom: 12,
                   }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#92400E', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: '#92400E', marginBottom: 3, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                       Player Note
                     </div>
-                    <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5 }}>{note!.trim()}</div>
+                    <div style={{ fontSize: 12, color: '#78350F', lineHeight: 1.5 }}>{note!.trim()}</div>
                   </div>
                 )}
 
-                <p style={{ margin: '0 0 10px', fontSize: 11, fontWeight: 700, color: '#374151', textTransform: 'uppercase', letterSpacing: '0.07em' }}>
-                  Set Availability
-                </p>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {([
                     { label: 'Available' as Availability, color: '#15803D', activeBg: '#DCFCE7', activeBorder: '#86EFAC' },
                     { label: 'TBC' as Availability, color: '#B45309', activeBg: '#FEF3C7', activeBorder: '#FCD34D' },
@@ -485,18 +484,18 @@ export default function Grid() {
                         key={label}
                         onClick={() => handleStatusOverride(label)}
                         style={{
-                          width: '100%', minHeight: 48,
-                          padding: '12px 16px', borderRadius: 10,
+                          width: '100%', minHeight: 42,
+                          padding: '10px 14px', borderRadius: 8,
                           border: `${isActive ? '2px' : '1px'} solid ${isActive ? activeBorder : '#E5E7EB'}`,
-                          background: isActive ? activeBg : '#FFFFFF',
+                          background: isActive ? activeBg : '#FAFAFA',
                           color: isActive ? color : '#374151',
-                          fontSize: 15, fontWeight: 600,
+                          fontSize: 14, fontWeight: 600,
                           cursor: 'pointer',
                           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                         }}
                       >
                         <span>{label}</span>
-                        {isActive && <span style={{ fontSize: 15, color }}>✓</span>}
+                        {isActive && <span style={{ fontSize: 14, color }}>✓</span>}
                       </button>
                     )
                   })}
@@ -505,11 +504,9 @@ export default function Grid() {
 
               {/* Audit footer */}
               <div style={{
-                margin: '0 20px',
                 borderTop: '1px solid #F3F4F6',
-                paddingTop: 12,
-                paddingBottom: 'env(safe-area-inset-bottom, 20px)',
-                fontSize: 11, color: '#9CA3AF', textAlign: 'center',
+                padding: '10px 16px',
+                fontSize: 10, color: '#9CA3AF', textAlign: 'center',
               }}>
                 {audit?.overridden_by_email
                   ? `Updated by ${audit.overridden_by_email}${audit.updated_at ? ` · ${formatAuditTime(audit.updated_at)}` : ''}`
