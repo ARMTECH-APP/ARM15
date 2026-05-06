@@ -1,7 +1,7 @@
 // src/pages/Grid.tsx
 // Phase 20.1.7 — Master Availability Grid Enhancements
 
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import type { Player, Position } from '../lib/supabase'
 import { useGrid } from '../hooks/useGrid'
@@ -32,15 +32,25 @@ export default function Grid() {
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null)
   const [profilePlayer, setProfilePlayer] = useState<Player | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
-  const [chaserOpen, setChaserOpen] = useState(false)
-  const [chaserText, setChaserText] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [exportWeekId, setExportWeekId] = useState<string>('')
+  const [exportSelected, setExportSelected] = useState<Set<string>>(new Set())
+  const [exportCopied, setExportCopied] = useState(false)
 
   const visiblePlayers = useMemo(() => {
     if (posFilter === 'all') return players
     const group = posFilter === 'forwards' ? FORWARDS : BACKS
     return players.filter(p => p.primary_position !== null && group.includes(p.primary_position as Position))
   }, [players, posFilter])
+
+  const exportMissing = useMemo(() => {
+    if (!exportWeekId) return []
+    return visiblePlayers.filter(p => !matrix[p.id]?.[exportWeekId])
+  }, [exportWeekId, visiblePlayers, matrix])
+
+  useEffect(() => {
+    setExportSelected(new Set(exportMissing.map(p => p.id)))
+  }, [exportMissing])
 
   async function openProfile(playerId: string) {
     setSelectedPlayerId(playerId)
@@ -57,30 +67,37 @@ export default function Grid() {
     setProfileLoading(false)
   }
 
-  function openChaser() {
+  function openExport() {
     const week = weeks[0]
     if (!week) return
-    const missing = players.filter(p => !matrix[p.id]?.[week.id])
-    if (missing.length === 0) {
-      setChaserText(`Everyone has responded for ${week.label}. No chase needed!`)
-    } else {
-      const names = missing.map(p => `@${p.name}`).join(', ')
-      const link = week.availability_link_token
-        ? `${window.location.origin}/availability/${week.availability_link_token}`
-        : window.location.href
-      setChaserText(`Lads, need availability for ${week.label}: ${names}. Link: ${link}`)
-    }
-    setChaserOpen(true)
-    setCopied(false)
+    setExportWeekId(week.id)
+    setExportOpen(true)
+    setExportCopied(false)
   }
 
-  async function copyChaser() {
+  function toggleExportPlayer(playerId: string) {
+    setExportSelected(prev => {
+      const next = new Set(prev)
+      if (next.has(playerId)) {
+        next.delete(playerId)
+      } else {
+        next.add(playerId)
+      }
+      return next
+    })
+  }
+
+  async function copyExport() {
+    const names = exportMissing
+      .filter(p => exportSelected.has(p.id))
+      .map(p => p.name)
+      .join(', ')
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(chaserText)
+        await navigator.clipboard.writeText(names)
       } else {
         const ta = document.createElement('textarea')
-        ta.value = chaserText
+        ta.value = names
         ta.style.position = 'fixed'
         ta.style.opacity = '0'
         document.body.appendChild(ta)
@@ -89,8 +106,8 @@ export default function Grid() {
         document.execCommand('copy')
         document.body.removeChild(ta)
       }
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      setExportCopied(true)
+      setTimeout(() => setExportCopied(false), 2000)
     } catch (_) {
       // ignore clipboard errors
     }
@@ -158,13 +175,13 @@ export default function Grid() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <h1 style={{ margin: 0, fontSize: 17, fontWeight: 700, color: '#111827' }}>Availability</h1>
           <button
-            onClick={openChaser}
+            onClick={openExport}
             style={{
               fontSize: 13, fontWeight: 600, padding: '6px 12px', borderRadius: 8, cursor: 'pointer',
               border: 'none', background: '#0062F4', color: '#FFFFFF',
             }}
           >
-            Chase Missing
+            Export Availability
           </button>
         </div>
         <p style={{ margin: '4px 0 0', fontSize: 13, color: '#6B7280' }}>
@@ -345,14 +362,13 @@ export default function Grid() {
           player={profilePlayer}
           onClose={closeProfile}
           onSaved={() => { closeProfile(); refetch() }}
-          readOnly
         />
       )}
 
-      {/* Chase Missing modal */}
-      {chaserOpen && (
+      {/* Export Availability modal */}
+      {exportOpen && (
         <div
-          onClick={() => setChaserOpen(false)}
+          onClick={() => setExportOpen(false)}
           style={{
             position: 'fixed', inset: 0,
             background: 'rgba(0,0,0,0.5)',
@@ -369,44 +385,86 @@ export default function Grid() {
               width: '100%',
               maxWidth: 520,
               boxSizing: 'border-box',
+              maxHeight: '80vh',
+              overflowY: 'auto',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#111827' }}>Chase Missing</h2>
+            {/* Header */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: '#111827' }}>Export Availability</h2>
               <button
-                onClick={() => setChaserOpen(false)}
+                onClick={() => setExportOpen(false)}
                 style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 22, color: '#6B7280', lineHeight: 1, padding: 4 }}
                 aria-label="Close"
               >
                 ×
               </button>
             </div>
-            <p style={{ margin: '0 0 12px', fontSize: 13, color: '#6B7280' }}>
-              Targeting {weeks[0]?.label ?? ''} — players with no response
-            </p>
-            <textarea
-              readOnly
-              value={chaserText}
-              style={{
-                width: '100%', minHeight: 90,
-                borderRadius: 8, border: '1px solid #E5E7EB',
-                padding: '10px 12px', fontSize: 13, lineHeight: 1.5,
-                resize: 'none', boxSizing: 'border-box',
-                color: '#111827', background: '#F9FAFB',
-              }}
-            />
-            <button
-              onClick={copyChaser}
-              style={{
-                marginTop: 12, width: '100%', padding: '13px',
-                borderRadius: 10, border: 'none',
-                background: copied ? '#15803D' : '#0062F4',
-                color: '#FFFFFF', fontSize: 14, fontWeight: 600, cursor: 'pointer',
-                transition: 'background 0.2s',
-              }}
-            >
-              {copied ? 'Copied!' : 'Copy to Clipboard'}
-            </button>
+
+            {/* Week picker */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 16 }}>
+              {weeks.map(w => {
+                const active = exportWeekId === w.id
+                return (
+                  <button
+                    key={w.id}
+                    onClick={() => setExportWeekId(w.id)}
+                    style={{
+                      fontSize: 13, fontWeight: 600, padding: '5px 12px', borderRadius: 20, cursor: 'pointer',
+                      border: active ? 'none' : '1px solid #E5E7EB',
+                      background: active ? '#0062F4' : '#FFFFFF',
+                      color: active ? '#FFFFFF' : '#374151',
+                    }}
+                  >
+                    {w.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* Player list */}
+            {exportMissing.length === 0 ? (
+              <p style={{ fontSize: 14, color: '#6B7280', textAlign: 'center', padding: '16px 0', margin: 0 }}>
+                Everyone has responded for this week.
+              </p>
+            ) : (
+              <>
+                <p style={{ margin: '0 0 10px', fontSize: 12, color: '#9CA3AF' }}>
+                  {exportMissing.length} player{exportMissing.length !== 1 ? 's' : ''} without a response
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 16 }}>
+                  {exportMissing.map(p => (
+                    <label
+                      key={p.id}
+                      style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 8, background: '#F9FAFB', cursor: 'pointer' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={exportSelected.has(p.id)}
+                        onChange={() => toggleExportPlayer(p.id)}
+                        style={{ width: 16, height: 16, accentColor: '#0062F4', cursor: 'pointer' }}
+                      />
+                      <span style={{ fontSize: 14, color: '#111827' }}>{p.name}</span>
+                    </label>
+                  ))}
+                </div>
+                <button
+                  onClick={copyExport}
+                  disabled={exportSelected.size === 0}
+                  style={{
+                    width: '100%', padding: '13px',
+                    borderRadius: 10, border: 'none',
+                    background: exportSelected.size === 0 ? '#E5E7EB' : exportCopied ? '#15803D' : '#0062F4',
+                    color: exportSelected.size === 0 ? '#9CA3AF' : '#FFFFFF',
+                    fontSize: 14, fontWeight: 600,
+                    cursor: exportSelected.size === 0 ? 'not-allowed' : 'pointer',
+                    transition: 'background 0.2s',
+                  }}
+                >
+                  {exportCopied ? 'Copied!' : 'Copy List'}
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

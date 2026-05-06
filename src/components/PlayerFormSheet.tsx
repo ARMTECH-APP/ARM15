@@ -210,12 +210,7 @@ export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = f
           zIndex: 1,
         }}>
           <h2 style={{ margin: 0, fontSize: '17px', fontWeight: '700', color: '#111827' }}>
-            {readOnly ? 'Player Profile' : isEdit ? 'Edit Player' : 'Add Player'}
-            {readOnly && (
-              <span style={{ marginLeft: '8px', fontSize: '12px', fontWeight: '500', color: '#9CA3AF' }}>
-                (Read-Only)
-              </span>
-            )}
+            {isEdit ? 'Edit Player' : 'Add Player'}
           </h2>
           <button
             onClick={onClose}
