@@ -14,7 +14,6 @@ interface Props {
   onSaved: () => void
   readOnly?: boolean      // true = RDO view-only mode
   onMerge?: (player: Player) => void  // Phase 19.0 — opens MergePlayerModal
-  weekNote?: string
 }
 
 interface FormState {
@@ -45,7 +44,7 @@ const EMPTY: FormState = {
   court_fines: '',
 }
 
-export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = false, onMerge, weekNote }: Props) {
+export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = false, onMerge }: Props) {
   const { activeClubId } = useAuth()
   const { clubSettings } = useClubSettings()
   const playerTypeOptions = clubSettings?.player_types ?? DEFAULT_PLAYER_TYPES
@@ -227,21 +226,6 @@ export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = f
 
         {/* Form */}
         <form onSubmit={handleSubmit} style={{ padding: '20px' }}>
-
-          {/* Week availability note */}
-          {weekNote && weekNote.trim().length > 0 && (
-            <div style={{
-              background: '#EFF6FF', border: '1px solid #BFDBFE',
-              borderRadius: 10, padding: '12px 14px', marginBottom: 16,
-            }}>
-              <p style={{ margin: '0 0 4px', fontSize: 12, fontWeight: 700, color: '#1D4ED8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Availability Note
-              </p>
-              <p style={{ margin: 0, fontSize: 14, color: '#1E40AF' }}>
-                {weekNote.trim()}
-              </p>
-            </div>
-          )}
 
           {/* Error summary */}
           {errors.name && errors.name.length > 40 && (

@@ -31,6 +31,7 @@ interface PlayerOverlayProps {
   lastTeam: string | null    // CP7-B: from playerHistory RPC
   lastPlayed: string | null  // CP7-B: formatted "d MMM" or null
   weekLabel: string | null   // BUG-FIX-B: current week label for Availability Note heading
+  weekNote?: string          // note from grid cell click (overrides availabilityResponse note)
   onSetCaptain: (isCaptain: boolean) => void
   onClose: () => void
 }
@@ -78,7 +79,7 @@ function CaptainToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function PlayerOverlay({
-  player, slot, isCaptain, availabilityResponse, lastTeam, lastPlayed, weekLabel, onSetCaptain, onClose,
+  player, slot, isCaptain, availabilityResponse, lastTeam, lastPlayed, weekLabel, weekNote, onSetCaptain, onClose,
 }: PlayerOverlayProps) {
   const { activeClubId } = useAuth()
   const [captainState, setCaptainState] = useState(isCaptain)
@@ -295,6 +296,11 @@ export default function PlayerOverlay({
 
   // Selection note (availability_note from player's submission)
   const selectionNote = availabilityResponse?.availability_note ?? null
+  const displayNote = (weekNote && weekNote.trim().length > 0)
+    ? weekNote.trim()
+    : (selectionNote && selectionNote.trim().length > 0)
+    ? selectionNote
+    : null
 
   return (
     <>
@@ -323,11 +329,8 @@ export default function PlayerOverlay({
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', padding: '16px 16px 12px' }}>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: '#fff', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ fontSize: 18, fontWeight: 700, color: '#fff' }}>
               {player.name}
-              {selectionNote && selectionNote.trim().length > 0 && (
-                <span title={selectionNote.trim()} style={{ fontSize: 16, cursor: 'default', flexShrink: 0, lineHeight: 1 }}>💬</span>
-              )}
             </div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.38)', marginTop: 2 }}>
               {primaryPos ?? 'Unspecified'}{slot ? ` · Slot ${slot}` : ''}
@@ -421,23 +424,21 @@ export default function PlayerOverlay({
             />
           </div>
 
-          {/* Section 5 — Availability Note (amber callout, conditional, read-only) */}
-          {selectionNote && selectionNote.trim().length > 0 && (
-            <div style={{ background: '#FEF9C3', borderRadius: 10, borderLeft: '3px solid #EAB308', padding: '10px 12px' }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: '#92400E', marginBottom: 4 }}>
-                Availability Note{weekLabel ? ` — Week of ${weekLabel}` : ''}
-              </div>
-              <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5 }}>
-                {selectionNote}
-              </div>
-            </div>
-          )}
-
-          {/* Section 6 — Upcoming Availability overrides */}
+          {/* Section 5 — Upcoming Availability overrides */}
           <div>
             <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'rgba(255,255,255,0.3)', letterSpacing: '0.06em', marginBottom: 8, fontWeight: 600 }}>
               Upcoming Availability
             </div>
+            {displayNote && (
+              <div style={{ background: '#FEF9C3', borderRadius: 10, borderLeft: '3px solid #EAB308', padding: '10px 12px', marginBottom: 12 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: '#92400E', marginBottom: 4, fontStyle: 'italic' }}>
+                  Selection Note{weekLabel ? ` — ${weekLabel}` : ''}
+                </div>
+                <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5, fontStyle: 'italic' }}>
+                  {displayNote}
+                </div>
+              </div>
+            )}
             {upcomingLoading ? (
               <div style={{ color: 'rgba(255,255,255,0.3)', fontSize: 13 }}>Loading…</div>
             ) : upcomingAvailability.length === 0 ? (
