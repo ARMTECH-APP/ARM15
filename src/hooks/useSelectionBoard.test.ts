@@ -97,13 +97,16 @@ const mockSelections: TeamSelection[] = [
 const mockAvailability: AvailabilityResponse[] = [
   { id: 'a1', club_id: 'club-123', week_id: 'w1', player_id: 'p1',
     availability: 'Available', submitted_primary_position: 'Scrum-half',
-    submitted_secondary_positions: [], availability_note: null, created_at: '' },
+    submitted_secondary_positions: [], availability_note: null,
+    overridden_by: null, overridden_by_email: null, updated_at: '', created_at: '' },
   { id: 'a2', club_id: 'club-123', week_id: 'w1', player_id: 'p2',
     availability: 'Available', submitted_primary_position: 'Prop',
-    submitted_secondary_positions: [], availability_note: null, created_at: '' },
+    submitted_secondary_positions: [], availability_note: null,
+    overridden_by: null, overridden_by_email: null, updated_at: '', created_at: '' },
   { id: 'a3', club_id: 'club-123', week_id: 'w1', player_id: 'p3',
     availability: 'TBC', submitted_primary_position: 'Fullback',
-    submitted_secondary_positions: [], availability_note: null, created_at: '' },
+    submitted_secondary_positions: [], availability_note: null,
+    overridden_by: null, overridden_by_email: null, updated_at: '', created_at: '' },
 ]
 
 const mockHistoryData = [
@@ -285,10 +288,12 @@ describe('useSelectionBoard', () => {
       ...mockAvailability,
       { id: 'a4', club_id: 'club-123', week_id: 'w1', player_id: 'p4',
         availability: 'Available' as const, submitted_primary_position: 'Wing' as const,
-        submitted_secondary_positions: [], availability_note: null, created_at: '' },
+        submitted_secondary_positions: [], availability_note: null,
+        overridden_by: null, overridden_by_email: null, updated_at: '', created_at: '' },
       { id: 'a5', club_id: 'club-123', week_id: 'w1', player_id: 'p5',
         availability: 'Unavailable' as const, submitted_primary_position: 'Hooker' as const,
-        submitted_secondary_positions: [], availability_note: null, created_at: '' },
+        submitted_secondary_positions: [], availability_note: null,
+        overridden_by: null, overridden_by_email: null, updated_at: '', created_at: '' },
     ]
 
     mockRpc.mockImplementation((rpcName: string) => {

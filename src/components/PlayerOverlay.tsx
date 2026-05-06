@@ -444,7 +444,7 @@ export default function PlayerOverlay({
               <div style={{ color: 'rgba(255,255,255,0.3)', fontSize: 13 }}>No open weeks</div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {upcomingAvailability.map(({ week, availability, overridden_by_email, updated_at }) => {
+                {upcomingAvailability.map(({ week, availability, overridden_by_email }) => {
                   const s = availability ? STATUS_STYLE_DARK[availability] : null
                   const auditText = overridden_by_email
                     ? `Updated by ${overridden_by_email}`
