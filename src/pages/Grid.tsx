@@ -88,16 +88,21 @@ export default function Grid() {
   }
 
   async function copyExport() {
-    const names = exportMissing
+    const selectedWeek = weeks.find(w => w.id === exportWeekId)
+    const checkedNames = exportMissing
       .filter(p => exportSelected.has(p.id))
       .map(p => p.name)
-      .join(', ')
+    const bulletList = checkedNames.map(n => `- ${n}`).join('\n')
+    const link = selectedWeek?.availability_link_token
+      ? `${window.location.origin}/availability/${selectedWeek.availability_link_token}`
+      : window.location.origin
+    const text = `Please fill in availability for ${selectedWeek?.label ?? ''}\n\n${bulletList}\n\nLink: ${link}`
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(names)
+        await navigator.clipboard.writeText(text)
       } else {
         const ta = document.createElement('textarea')
-        ta.value = names
+        ta.value = text
         ta.style.position = 'fixed'
         ta.style.opacity = '0'
         document.body.appendChild(ta)
