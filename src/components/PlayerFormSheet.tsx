@@ -14,6 +14,7 @@ interface Props {
   onSaved: () => void
   readOnly?: boolean      // true = RDO view-only mode
   onMerge?: (player: Player) => void  // Phase 19.0 — opens MergePlayerModal
+  weekNote?: string       // Phase 20.2.0 — availability note surfaced from matrix cell
 }
 
 interface FormState {
@@ -44,7 +45,7 @@ const EMPTY: FormState = {
   court_fines: '',
 }
 
-export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = false, onMerge }: Props) {
+export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = false, onMerge, weekNote }: Props) {
   const { activeClubId } = useAuth()
   const { clubSettings } = useClubSettings()
   const playerTypeOptions = clubSettings?.player_types ?? DEFAULT_PLAYER_TYPES
@@ -226,6 +227,21 @@ export default function PlayerFormSheet({ player, onClose, onSaved, readOnly = f
 
         {/* Form */}
         <form onSubmit={handleSubmit} style={{ padding: '20px' }}>
+
+          {/* Week note from matrix context */}
+          {weekNote && (
+            <div style={{
+              background: '#F0FDF4',
+              border: '1px solid #BBF7D0',
+              borderRadius: '8px',
+              padding: '10px 14px',
+              fontSize: '13px',
+              color: '#15803D',
+              marginBottom: '16px',
+            }}>
+              <span style={{ fontWeight: 600 }}>Availability Note: </span>{weekNote}
+            </div>
+          )}
 
           {/* Error summary */}
           {errors.name && errors.name.length > 40 && (

@@ -1,22 +1,71 @@
 // src/hooks/useRFCPlayerPool.ts
 // Phase 17.5 — Fetches all players across RDO-managed clubs via RPC
 // Phase 17.8 — Also fetches club settings player types for dynamic filter options
+// Phase 20.2.0 — Upgraded to Regional Data Fetcher with availability matrix
 
-import { useEffect, useState } from 'react'
-import { supabase, type PlayerPoolRow } from '../lib/supabase'
+import { useEffect, useState, useMemo } from 'react'
+import { supabase, type PlayerPoolRow, type Week, type AvailabilityResponse } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
+
+export interface DateWindow {
+  index: number
+  monday: Date
+  sunday: Date
+  label: string
+}
+
+export type CellStatus = 'Available' | 'TBC' | 'Unavailable' | 'No Response' | 'No Game'
+
+export interface MatrixCell {
+  status: CellStatus
+  weekId?: string
+  note?: string
+}
+
+export type AvailabilityMatrix = Record<string, Record<number, MatrixCell>>
+
+function getDateWindows(): DateWindow[] {
+  const now = new Date()
+  const day = now.getDay()
+  const daysToMonday = day === 0 ? -6 : 1 - day
+  const baseMonday = new Date(now)
+  baseMonday.setDate(now.getDate() + daysToMonday)
+  baseMonday.setHours(0, 0, 0, 0)
+
+  return Array.from({ length: 4 }, (_, i) => {
+    const mon = new Date(baseMonday)
+    mon.setDate(baseMonday.getDate() + i * 7)
+    const sun = new Date(mon)
+    sun.setDate(mon.getDate() + 6)
+    sun.setHours(23, 59, 59, 999)
+    const sat = new Date(mon)
+    sat.setDate(mon.getDate() + 5)
+    const label = sat.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+    return { index: i, monday: mon, sunday: sun, label: `Sat ${label}` }
+  })
+}
 
 export function useRFCPlayerPool() {
   const { user, role } = useAuth()
   const [data, setData] = useState<PlayerPoolRow[]>([])
   const [playerTypeOptions, setPlayerTypeOptions] = useState<string[]>([])
+  const [weeks, setWeeks] = useState<Week[]>([])
+  const [responses, setResponses] = useState<AvailabilityResponse[]>([])
+  const [draftMap, setDraftMap] = useState<Record<string, boolean>>({})
+  const [clubIds, setClubIds] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  const windows = useMemo(() => getDateWindows(), [])
 
   useEffect(() => {
     if (role !== 'rdo' || !user) {
       setData([])
       setPlayerTypeOptions([])
+      setWeeks([])
+      setResponses([])
+      setDraftMap({})
+      setClubIds([])
       setLoading(false)
       return
     }
@@ -35,25 +84,54 @@ export function useRFCPlayerPool() {
         ])
 
         if (ignore) return
-
         if (poolResult.error) throw new Error(poolResult.error.message)
         if (clubAccessResult.error) throw new Error(clubAccessResult.error.message)
 
         const poolData = (poolResult.data as PlayerPoolRow[]) ?? []
-        const clubIds = (clubAccessResult.data ?? []).map(r => r.club_id)
+        const ids = (clubAccessResult.data ?? []).map(r => r.club_id)
 
         setData(poolData)
+        setClubIds(ids)
 
-        // Fetch player_types from all managed clubs' settings for accurate filter options
-        if (clubIds.length > 0) {
-          const { data: settingsData } = await supabase
-            .from('club_settings')
-            .select('player_types')
-            .in('club_id', Array.isArray(clubIds) ? clubIds : [])
+        if (ids.length === 0) {
+          if (!ignore) setLoading(false)
+          return
+        }
 
-          if (!ignore && settingsData) {
-            const allTypes = [...new Set(settingsData.flatMap(s => (s.player_types as string[]) ?? []))]
-            setPlayerTypeOptions(allTypes.sort())
+        const [settingsResult, weeksResult] = await Promise.all([
+          supabase.from('club_settings').select('player_types').in('club_id', ids),
+          supabase.from('weeks').select('*').in('club_id', ids).eq('status', 'Open'),
+        ])
+
+        if (ignore) return
+        if (weeksResult.error) throw new Error(weeksResult.error.message)
+
+        const fetchedWeeks = (weeksResult.data as Week[]) ?? []
+        setWeeks(fetchedWeeks)
+
+        if (settingsResult.data) {
+          const allTypes = [...new Set(settingsResult.data.flatMap(s => (s.player_types as string[]) ?? []))]
+          if (!ignore) setPlayerTypeOptions(allTypes.sort())
+        }
+
+        const weekIds = fetchedWeeks.map(w => w.id)
+        if (weekIds.length > 0) {
+          const [responsesResult, selectionsResult] = await Promise.all([
+            supabase.from('availability_responses').select('*').in('week_id', weekIds),
+            supabase.from('team_selections').select('player_order').in('week_id', weekIds),
+          ])
+
+          if (ignore) return
+          if (responsesResult.error) throw new Error(responsesResult.error.message)
+
+          setResponses((responsesResult.data as AvailabilityResponse[]) ?? [])
+
+          if (selectionsResult.data) {
+            const drafted = new Set<string>()
+            selectionsResult.data.forEach(sel => {
+              ;(sel.player_order as (string | null)[]).forEach(id => { if (id) drafted.add(id) })
+            })
+            if (!ignore) setDraftMap(Object.fromEntries([...drafted].map(id => [id, true])))
           }
         }
 
@@ -67,9 +145,57 @@ export function useRFCPlayerPool() {
     }
 
     fetchPlayerPool()
-
     return () => { ignore = true }
   }, [user, role])
 
-  return { data, loading, error, playerTypeOptions }
+  const availabilityMatrix = useMemo<AvailabilityMatrix>(() => {
+    // Map each club to its week per window
+    const clubWindowWeek: Record<string, Record<number, Week>> = {}
+    for (const week of weeks) {
+      const cid = week.club_id!
+      if (!clubWindowWeek[cid]) clubWindowWeek[cid] = {}
+      for (const win of windows) {
+        const weekStart = new Date(week.start_date)
+        const weekEnd = new Date(week.end_date)
+        if (weekStart <= win.sunday && weekEnd >= win.monday) {
+          clubWindowWeek[cid][win.index] = week
+        }
+      }
+    }
+
+    // Response lookup: `weekId:playerId` → response
+    const respMap: Record<string, AvailabilityResponse> = {}
+    for (const r of responses) {
+      respMap[`${r.week_id}:${r.player_id}`] = r
+    }
+
+    const matrix: AvailabilityMatrix = {}
+    for (const player of data) {
+      matrix[player.player_id] = {}
+      for (const win of windows) {
+        const week = clubWindowWeek[player.club_id]?.[win.index]
+        if (!week) {
+          matrix[player.player_id][win.index] = { status: 'No Game' }
+        } else {
+          const resp = respMap[`${week.id}:${player.player_id}`]
+          matrix[player.player_id][win.index] = resp
+            ? { status: resp.availability as CellStatus, weekId: week.id, note: resp.availability_note ?? undefined }
+            : { status: 'No Response', weekId: week.id }
+        }
+      }
+    }
+    return matrix
+  }, [data, weeks, responses, windows])
+
+  return {
+    data,
+    loading,
+    error,
+    playerTypeOptions,
+    clubIds,
+    windows,
+    weeks,
+    availabilityMatrix,
+    draftMap,
+  }
 }
