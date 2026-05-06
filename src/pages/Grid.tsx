@@ -2,6 +2,7 @@
 // Phase 20.1.7 — Master Availability Grid Enhancements
 
 import { useState, useMemo, useEffect } from 'react'
+import { X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import type { Player, Position, Availability } from '../lib/supabase'
 import { useGrid } from '../hooks/useGrid'
@@ -23,6 +24,15 @@ function formatDate(dateStr: string): string {
   const d = new Date(year, month - 1, day)
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   return `${d.getDate()} ${MONTHS[d.getMonth()]}`
+}
+
+function formatAuditTime(isoStr: string): string {
+  const d = new Date(isoStr)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const min = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}/${dd} ${hh}:${min}`
 }
 
 
@@ -83,9 +93,10 @@ export default function Grid() {
     refetch()
   }
 
-  async function handleStatusOverride(status: Availability) {
+  function handleStatusOverride(status: Availability) {
     if (!overrideTarget) return
-    await updateAvailability(overrideTarget.playerId, overrideTarget.weekId, status)
+    updateAvailability(overrideTarget.playerId, overrideTarget.weekId, status)
+    setOverrideTarget(null)
   }
 
   function openExport() {
@@ -408,83 +419,106 @@ export default function Grid() {
         const audit = auditMatrix[playerId]?.[weekId] ?? null
         const hasNote = note !== null && note.trim().length > 0
         return (
-          <div
-            onClick={closeOverride}
-            style={{
-              position: 'fixed', inset: 0,
-              background: 'rgba(0,0,0,0.5)',
-              zIndex: 200,
-              display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
-            }}
-          >
+          <>
             <div
-              onClick={e => e.stopPropagation()}
-              style={{
+              onClick={closeOverride}
+              style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 200 }}
+            />
+            <div style={{
+              position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 201,
+              background: '#FFFFFF',
+              borderTopLeftRadius: 20, borderTopRightRadius: 20,
+              maxHeight: '80dvh', overflowY: 'auto', overscrollBehavior: 'contain',
+            }}>
+              {/* Header */}
+              <div style={{
+                position: 'sticky', top: 0, zIndex: 1,
                 background: '#FFFFFF',
-                borderRadius: '16px 16px 0 0',
-                padding: '20px 20px 40px',
-                width: '100%',
-                maxWidth: 520,
-                boxSizing: 'border-box',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 }}>
+                borderBottom: '1px solid #E5E7EB',
+                padding: '16px 20px',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              }}>
                 <div>
-                  <div style={{ fontSize: 16, fontWeight: 700, color: '#111827' }}>
-                    Availability for {playerName}
-                  </div>
+                  <div style={{ fontSize: 17, fontWeight: 700, color: '#111827' }}>{playerName}</div>
                   <div style={{ fontSize: 13, color: '#6B7280', marginTop: 2 }}>{weekLabel}</div>
                 </div>
                 <button
                   onClick={closeOverride}
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 22, color: '#6B7280', lineHeight: 1, padding: 4 }}
+                  style={{
+                    background: '#F3F4F6', border: 'none', borderRadius: '50%',
+                    width: 32, height: 32, cursor: 'pointer', flexShrink: 0,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  }}
                   aria-label="Close"
                 >
-                  ×
+                  <X size={16} color="#6B7280" />
                 </button>
               </div>
 
-              {hasNote && (
-                <div style={{ background: '#FEF9C3', borderRadius: 10, borderLeft: '3px solid #EAB308', padding: '10px 12px', marginBottom: 16 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: '#92400E', marginBottom: 4, fontStyle: 'italic' }}>Player Note</div>
-                  <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5, fontStyle: 'italic' }}>{note!.trim()}</div>
-                </div>
-              )}
+              {/* Body */}
+              <div style={{ padding: '20px' }}>
+                {hasNote && (
+                  <div style={{
+                    background: '#FFFBEB', borderRadius: 10, borderLeft: '3px solid #F59E0B',
+                    padding: '10px 14px', marginBottom: 20,
+                  }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: '#92400E', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      Player Note
+                    </div>
+                    <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5 }}>{note!.trim()}</div>
+                  </div>
+                )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
-                {([
-                  { label: 'Available' as Availability, textColor: '#15803D', activeBg: '#DCFCE7', borderColor: '#86EFAC' },
-                  { label: 'TBC' as Availability, textColor: '#B45309', activeBg: '#FEF3C7', borderColor: '#FCD34D' },
-                  { label: 'Unavailable' as Availability, textColor: '#B91C1C', activeBg: '#FEE2E2', borderColor: '#FCA5A5' },
-                ]).map(({ label, textColor, activeBg, borderColor }) => {
-                  const isActive = currentStatus === label
-                  return (
-                    <button
-                      key={label}
-                      onClick={() => handleStatusOverride(label)}
-                      style={{
-                        width: '100%', padding: '13px 16px', borderRadius: 10,
-                        border: `${isActive ? '3px' : '1.5px'} solid ${borderColor}`,
-                        background: isActive ? activeBg : '#FFFFFF',
-                        color: textColor, fontSize: 15, fontWeight: 700,
-                        cursor: 'pointer', textAlign: 'center',
-                      }}
-                    >
-                      {label}
-                    </button>
-                  )
-                })}
+                <p style={{ margin: '0 0 10px', fontSize: 11, fontWeight: 700, color: '#374151', textTransform: 'uppercase', letterSpacing: '0.07em' }}>
+                  Set Availability
+                </p>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {([
+                    { label: 'Available' as Availability, color: '#15803D', activeBg: '#DCFCE7', activeBorder: '#86EFAC' },
+                    { label: 'TBC' as Availability, color: '#B45309', activeBg: '#FEF3C7', activeBorder: '#FCD34D' },
+                    { label: 'Unavailable' as Availability, color: '#B91C1C', activeBg: '#FEE2E2', activeBorder: '#FCA5A5' },
+                  ]).map(({ label, color, activeBg, activeBorder }) => {
+                    const isActive = currentStatus === label
+                    return (
+                      <button
+                        key={label}
+                        onClick={() => handleStatusOverride(label)}
+                        style={{
+                          width: '100%', minHeight: 48,
+                          padding: '12px 16px', borderRadius: 10,
+                          border: `${isActive ? '2px' : '1px'} solid ${isActive ? activeBorder : '#E5E7EB'}`,
+                          background: isActive ? activeBg : '#FFFFFF',
+                          color: isActive ? color : '#374151',
+                          fontSize: 15, fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        }}
+                      >
+                        <span>{label}</span>
+                        {isActive && <span style={{ fontSize: 15, color }}>✓</span>}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
 
-              <div style={{ fontSize: 11, color: '#9CA3AF', textAlign: 'center' }}>
+              {/* Audit footer */}
+              <div style={{
+                margin: '0 20px',
+                borderTop: '1px solid #F3F4F6',
+                paddingTop: 12,
+                paddingBottom: 'env(safe-area-inset-bottom, 20px)',
+                fontSize: 11, color: '#9CA3AF', textAlign: 'center',
+              }}>
                 {audit?.overridden_by_email
-                  ? `Last updated by ${audit.overridden_by_email}`
+                  ? `Updated by ${audit.overridden_by_email}${audit.updated_at ? ` · ${formatAuditTime(audit.updated_at)}` : ''}`
                   : currentStatus
                   ? 'Updated by player'
                   : 'No previous record'}
               </div>
             </div>
-          </div>
+          </>
         )
       })()}
 
