@@ -36,6 +36,7 @@ export interface UseSelectionBoardReturn {
   allPlayers: Player[]
   unassignedPlayers: Player[]
   availabilityMap: Record<string, AvailabilityResponse>
+  selectedPlayerIds: Set<string>
   playerHistory: Record<string, PlayerHistoryEntry>
   loading: boolean
   error: string | null
@@ -321,6 +322,13 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
       })
   }, [allPlayers, selections, availabilityMap, clubSettings])
 
+  // ── Derived: all selected player IDs across ALL teams ────────────────────
+  const selectedPlayerIds = useMemo(() => {
+    return new Set(
+      selections.flatMap(s => (s.player_order ?? []).filter((id): id is string => id !== null))
+    )
+  }, [selections])
+
   // ── Helper: trim trailing nulls (keeps array compact in storage) ─────────
 
   function trimTrailingNulls(arr: (string | null)[]): (string | null)[] {
@@ -602,6 +610,7 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
     allPlayers,
     unassignedPlayers,
     availabilityMap,
+    selectedPlayerIds,
     playerHistory,
     loading,
     error,
