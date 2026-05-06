@@ -67,7 +67,7 @@ export function useRDOReadiness() {
 
       const readiness: ClubReadiness[] = accessData
         .map(entry => {
-          const club = entry.clubs as { id: string; name: string; club_settings: Array<{ logo_url: string | null }> } | null
+          const club = entry.clubs as unknown as { id: string; name: string; club_settings: Array<{ logo_url: string | null }> } | null
           if (!club) return null
 
           const rosterSize = activePlayers.filter(p => p.club_id === entry.club_id).length

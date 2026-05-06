@@ -337,17 +337,6 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
     return arr.slice(0, len)
   }
 
-  // ── Helper: find which team a player is on ────────────────────────────────
-
-  function findPlayerTeam(playerId: string): { teamId: string; order: (string | null)[] } | null {
-    for (const sel of selections) {
-      if (sel.player_order?.includes(playerId)) {
-        return { teamId: sel.week_team_id, order: sel.player_order }
-      }
-    }
-    return null
-  }
-
   // ── Save feedback helpers ─────────────────────────────────────────────────
 
   function flashSaved() {

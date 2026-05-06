@@ -29,7 +29,7 @@ export function usePlayerDetails() {
   const fetchPlayerStats = useCallback(async (playerId: string): Promise<PlayerStats> => {
     if (!activeClubId) {
       console.error('activeClubId is null - cannot fetch player stats')
-      return { tries: 0, conversions: 0, penalties: 0, dropGoals: 0, yellowCards: 0, redCards: 0, dotd: 0, mvpPoints: 0 }
+      return { tries: 0, conversions: 0, penalties: 0, dropGoals: 0, yellowCards: 0, redCards: 0, dotd: 0, mvpPoints: 0, totalPoints: null, kickingPercentage: null }
     }
     const { data, error } = await supabase
       .from('match_events')
