@@ -95,6 +95,7 @@ export function useGrid(): UseGridResult {
       .select('player_id, week_id, availability')
       .in('player_id', Array.isArray(playerIds) ? playerIds : [])
       .in('week_id', Array.isArray(weekIds) ? weekIds : [])
+      .order('created_at', { ascending: true })
 
     if (sig?.cancelled) return
     if (respError) {

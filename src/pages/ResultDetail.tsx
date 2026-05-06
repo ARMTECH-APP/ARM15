@@ -493,38 +493,48 @@ export default function ResultDetail() {
     const activeTeams = week.week_teams.filter(t => t.is_active !== false)
 
     async function loadPlayers() {
-      const results = await Promise.all(
-        activeTeams.map(async team => {
-          // Get team_selections to find player order and captain
-          const { data: selData } = await supabase
-            .from('team_selections')
-            .select('player_order, captain_id')
-            .eq('week_id', week!.id)
-            .eq('week_team_id', team.id)
-            .single()
+      const teamIds = activeTeams.map(t => t.id)
 
-          if (!selData) return { teamId: team.id, players: [] as Player[], captainId: null }
+      const { data: selData } = await supabase
+        .from('team_selections')
+        .select('week_team_id, player_order, captain_id')
+        .eq('week_id', week!.id)
+        .in('week_team_id', teamIds)
 
-          const rawOrder = (selData?.player_order ?? []) as (string | null)[]
-          const playerIds = Array.isArray(rawOrder) ? rawOrder.filter((id): id is string => id !== null) : []
+      const allPlayerIds = new Set<string>()
+      const teamConfigs: Record<string, { order: string[]; captain: string | null }> = {}
 
-          if (playerIds.length === 0) return { teamId: team.id, players: [] as Player[], captainId: selData.captain_id ?? null }
+      activeTeams.forEach(t => { teamConfigs[t.id] = { order: [], captain: null } })
 
-          const { data: playerData } = await supabase
-            .from('players')
-            .select('*')
-            .in('id', playerIds)
+      selData?.forEach(sel => {
+        const rawOrder = (sel.player_order ?? []) as (string | null)[]
+        const pIds = Array.isArray(rawOrder) ? rawOrder.filter((id): id is string => id !== null) : []
+        pIds.forEach(id => allPlayerIds.add(id))
+        teamConfigs[sel.week_team_id] = { order: pIds, captain: sel.captain_id }
+      })
 
-          // Maintain squad order
-          const ordered = playerIds
-            .map(id => (playerData ?? []).find((p: Player) => p.id === id))
-            .filter((p): p is Player => !!p)
+      let playerData: Player[] = []
+      if (allPlayerIds.size > 0) {
+        const { data } = await supabase
+          .from('players')
+          .select('*')
+          .in('id', Array.from(allPlayerIds))
+        playerData = data ?? []
+      }
 
-          return { teamId: team.id, players: ordered, captainId: selData.captain_id ?? null }
-        })
-      )
-      setTeamPlayers(Object.fromEntries(results.map(r => [r.teamId, r.players])))
-      setTeamCaptains(Object.fromEntries(results.map(r => [r.teamId, r.captainId])))
+      const newTeamPlayers: Record<string, Player[]> = {}
+      const newTeamCaptains: Record<string, string | null> = {}
+
+      activeTeams.forEach(team => {
+        const config = teamConfigs[team.id]
+        newTeamPlayers[team.id] = config.order
+          .map(id => playerData.find(p => p.id === id))
+          .filter((p): p is Player => !!p)
+        newTeamCaptains[team.id] = config.captain
+      })
+
+      setTeamPlayers(newTeamPlayers)
+      setTeamCaptains(newTeamCaptains)
     }
 
     loadPlayers()

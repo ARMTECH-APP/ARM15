@@ -30,7 +30,7 @@ export function useRFCPlayerPool() {
 
       try {
         const [poolResult, clubAccessResult] = await Promise.all([
-          supabase.rpc('get_rfc_player_pool', { user_uuid: userId }),
+          supabase.rpc('get_rfc_player_pool'),
           supabase.from('rdo_club_access').select('club_id').eq('user_id', userId),
         ])
 
