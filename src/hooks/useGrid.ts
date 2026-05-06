@@ -76,7 +76,7 @@ export function useGrid(): UseGridResult {
         .from('players')
         .select('id, name, primary_position')
         .eq('club_id', activeClubId)
-        .eq('is_retired', false)
+        .in('status', ['Active', 'Injured', 'Unavailable'])
         .order('name', { ascending: true }),
       supabase
         .from('weeks')

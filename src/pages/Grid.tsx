@@ -39,6 +39,7 @@ export default function Grid() {
 
   const [posFilter, setPosFilter] = useState<PosFilter>('all')
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null)
+  const [activeNote, setActiveNote] = useState<string | null>(null)
   const [profilePlayer, setProfilePlayer] = useState<Player | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -62,8 +63,9 @@ export default function Grid() {
     setExportSelected(new Set(exportMissing.map(p => p.id)))
   }, [exportMissing])
 
-  async function openProfile(playerId: string) {
+  async function openProfile(playerId: string, note?: string) {
     setSelectedPlayerId(playerId)
+    setActiveNote(note ?? null)
     setProfileLoading(true)
     setProfilePlayer(null)
     const { data } = await supabase.from('players').select('*').eq('id', playerId).single()
@@ -75,6 +77,7 @@ export default function Grid() {
     setSelectedPlayerId(null)
     setProfilePlayer(null)
     setProfileLoading(false)
+    setActiveNote(null)
   }
 
   function openExport() {
@@ -274,7 +277,6 @@ export default function Grid() {
             {visiblePlayers.map((player, idx) => {
               const isOdd = idx % 2 === 1
               const bgColor = isOdd ? '#F9FAFB' : '#FFFFFF'
-              const firstWeekNote = weeks[0] ? (noteMatrix[player.id]?.[weeks[0].id] ?? null) : null
               return (
                 <tr key={player.id} style={{ background: bgColor }}>
                   {/* Sticky player name — tappable */}
@@ -287,27 +289,24 @@ export default function Grid() {
                     minWidth: 150, maxWidth: 190,
                     whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                   }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        onClick={() => openProfile(player.id)}
-                        style={{
-                          background: 'none', border: 'none', padding: 0, cursor: 'pointer',
-                          fontSize: 13, fontWeight: 500, color: '#111827',
-                          textAlign: 'left', maxWidth: 130,
-                          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {player.name}
-                      </button>
-                      {firstWeekNote && firstWeekNote.trim().length > 0 && (
-                        <span title={firstWeekNote.trim()} style={{ fontSize: 13, cursor: 'default', flexShrink: 0, lineHeight: 1 }}>💬</span>
-                      )}
-                    </div>
+                    <button
+                      onClick={() => openProfile(player.id)}
+                      style={{
+                        background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                        fontSize: 13, fontWeight: 500, color: '#111827',
+                        textAlign: 'left', maxWidth: 160,
+                        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {player.name}
+                    </button>
                   </td>
 
                   {/* Availability cells — one per week */}
                   {weeks.map(week => {
                     const av = matrix[player.id]?.[week.id] ?? null
+                    const note = noteMatrix[player.id]?.[week.id] ?? null
+                    const hasNote = note !== null && note.trim().length > 0
                     const isDrafted = av === 'Available' && (selectionLookup[week.id]?.has(player.id) ?? false)
                     const style = av ? STATUS_STYLE[av] : null
                     return (
@@ -325,13 +324,21 @@ export default function Grid() {
                       >
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
                           {style ? (
-                            <span style={{
-                              display: 'inline-block', padding: '3px 8px', borderRadius: 6,
-                              background: style.bg, color: style.color,
-                              fontSize: 12, fontWeight: 600,
-                            }}>
-                              {av}
-                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <span
+                                onClick={(e) => { e.stopPropagation(); openProfile(player.id, note ?? undefined) }}
+                                style={{
+                                  display: 'inline-block', padding: '3px 8px', borderRadius: 6,
+                                  background: style.bg, color: style.color,
+                                  fontSize: 12, fontWeight: 600, cursor: 'pointer',
+                                }}
+                              >
+                                {av}
+                              </span>
+                              {hasNote && (
+                                <span style={{ fontSize: 13, lineHeight: 1, flexShrink: 0 }}>💬</span>
+                              )}
+                            </div>
                           ) : (
                             <span style={{ color: '#9CA3AF', fontSize: 13, fontWeight: 500 }}>—</span>
                           )}
@@ -382,6 +389,7 @@ export default function Grid() {
           player={profilePlayer}
           onClose={closeProfile}
           onSaved={() => { closeProfile(); refetch() }}
+          weekNote={activeNote ?? undefined}
         />
       )}
 
