@@ -183,6 +183,9 @@ export function normalisePhone(phone: string): string {
 // v2.0 New Types
 // ============================================================
 
+// weekId → Set of playerIds already assigned to a team
+export type SelectionLookup = Record<string, Set<string>>
+
 export type MatchEventType =
   | 'try' | 'conversion' | 'penalty' | 'drop_goal'
   | 'mvp_3' | 'mvp_2' | 'mvp_1' | 'dotd'

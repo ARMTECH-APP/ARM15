@@ -1,10 +1,11 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
-import { supabase, AvailabilityResponse, Availability } from '../lib/supabase'
+import { supabase, AvailabilityResponse, Availability, Position, SelectionLookup } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 
 export interface GridPlayer {
   id: string
   name: string
+  primary_position: Position | null
 }
 
 export interface GridWeek {
@@ -12,6 +13,7 @@ export interface GridWeek {
   label: string
   start_date: string
   end_date: string
+  availability_link_token: string
 }
 
 // 2D lookup: availabilityMatrix[playerId][weekId] = Availability | null
@@ -20,11 +22,17 @@ export type AvailabilityMatrix = Record<string, Record<string, Availability | nu
 // 2D lookup: noteMatrix[playerId][weekId] = availability_note | null
 export type NoteMatrix = Record<string, Record<string, string | null>>
 
-interface UseGridResult {
+interface SelectionRow {
+  week_id: string
+  player_order: (string | null)[]
+}
+
+export interface UseGridResult {
   players: GridPlayer[]
   weeks: GridWeek[]
   matrix: AvailabilityMatrix
   noteMatrix: NoteMatrix
+  selectionLookup: SelectionLookup
   loading: boolean
   error: string | null
   refetch: () => void
@@ -35,6 +43,7 @@ export function useGrid(): UseGridResult {
   const [players, setPlayers] = useState<GridPlayer[]>([])
   const [weeks, setWeeks] = useState<GridWeek[]>([])
   const [responses, setResponses] = useState<AvailabilityResponse[]>([])
+  const [selectionRows, setSelectionRows] = useState<SelectionRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -43,6 +52,7 @@ export function useGrid(): UseGridResult {
       setPlayers([])
       setWeeks([])
       setResponses([])
+      setSelectionRows([])
       setLoading(false)
       return
     }
@@ -54,13 +64,13 @@ export function useGrid(): UseGridResult {
     const [playersRes, weeksRes] = await Promise.all([
       supabase
         .from('players')
-        .select('id, name')
+        .select('id, name, primary_position')
         .eq('club_id', activeClubId)
         .eq('is_retired', false)
         .order('name', { ascending: true }),
       supabase
         .from('weeks')
-        .select('id, label, start_date, end_date')
+        .select('id, label, start_date, end_date, availability_link_token')
         .eq('club_id', activeClubId)
         .gte('end_date', today)
         .eq('status', 'Open')
@@ -87,6 +97,7 @@ export function useGrid(): UseGridResult {
 
     if (fetchedPlayers.length === 0 || fetchedWeeks.length === 0) {
       setResponses([])
+      setSelectionRows([])
       setLoading(false)
       return
     }
@@ -94,21 +105,28 @@ export function useGrid(): UseGridResult {
     const playerIds = fetchedPlayers.map(p => p.id)
     const weekIds = fetchedWeeks.map(w => w.id)
 
-    const { data: respData, error: respError } = await supabase
-      .from('availability_responses')
-      .select('player_id, week_id, availability, availability_note')
-      .in('player_id', Array.isArray(playerIds) ? playerIds : [])
-      .in('week_id', Array.isArray(weekIds) ? weekIds : [])
-      .order('created_at', { ascending: true })
+    const [respResult, selectionsResult] = await Promise.all([
+      supabase
+        .from('availability_responses')
+        .select('player_id, week_id, availability, availability_note')
+        .in('player_id', Array.isArray(playerIds) ? playerIds : [])
+        .in('week_id', Array.isArray(weekIds) ? weekIds : [])
+        .order('created_at', { ascending: true }),
+      supabase
+        .from('team_selections')
+        .select('week_id, player_order')
+        .in('week_id', Array.isArray(weekIds) ? weekIds : []),
+    ])
 
     if (sig?.cancelled) return
-    if (respError) {
-      setError(respError.message)
+    if (respResult.error) {
+      setError(respResult.error.message)
       setLoading(false)
       return
     }
 
-    setResponses((respData ?? []) as AvailabilityResponse[])
+    setResponses((respResult.data ?? []) as AvailabilityResponse[])
+    setSelectionRows((selectionsResult.data ?? []) as SelectionRow[])
     setLoading(false)
   }, [activeClubId])
 
@@ -137,5 +155,16 @@ export function useGrid(): UseGridResult {
     return m
   }, [responses])
 
-  return { players, weeks, matrix, noteMatrix, loading, error, refetch: fetchAll }
+  const selectionLookup = useMemo<SelectionLookup>(() => {
+    const lookup: SelectionLookup = {}
+    for (const sel of selectionRows) {
+      if (!lookup[sel.week_id]) lookup[sel.week_id] = new Set()
+      for (const pid of sel.player_order ?? []) {
+        if (pid !== null) lookup[sel.week_id].add(pid)
+      }
+    }
+    return lookup
+  }, [selectionRows])
+
+  return { players, weeks, matrix, noteMatrix, selectionLookup, loading, error, refetch: fetchAll }
 }
