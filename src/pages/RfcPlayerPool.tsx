@@ -1,11 +1,13 @@
 // src/pages/RfcPlayerPool.tsx
 // Phase 17.5 — RFC Player Pool: master grid of all players across managed clubs
 // Phase 20.2.0 — RDO Master Availability Matrix with date windows, grouped view, export
+// Phase 20.2.1 — Deduplication fix, club sorting, Quick Override Sheet, filter repair
 
 import { useState, useMemo, useCallback } from 'react'
 import { X, Users, LayoutList, LayoutGrid, Download } from 'lucide-react'
 import { useRFCPlayerPool, type DateWindow, type MatrixCell, type AvailabilityMatrix } from '../hooks/useRFCPlayerPool'
-import { supabase, type PlayerPoolRow, type PlayerPoolFilters, type Player, type Position, type Week } from '../lib/supabase'
+import { supabase, type PlayerPoolRow, type PlayerPoolFilters, type Player, type Position, type Week, type Availability } from '../lib/supabase'
+import { useAuth } from '../contexts/AuthContext'
 import PlayerFormSheet from '../components/PlayerFormSheet'
 
 const FORWARDS: Position[] = ['Prop', 'Hooker', 'Lock', 'Flanker', 'Number 8']
@@ -16,6 +18,23 @@ interface MatrixFilters {
   positionCategory?: 'Forwards' | 'Backs'
   playerType?: string
   position?: string
+}
+
+function formatAuditTime(isoStr: string): string {
+  const d = new Date(isoStr)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const min = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}/${dd} ${hh}:${min}`
+}
+
+function getClubRank(name: string): number {
+  if (/prem/i.test(name))        return 1
+  if (/colt/i.test(name))        return 2
+  if (/raider|u85/i.test(name))  return 3
+  if (/women/i.test(name))       return 4
+  return 5
 }
 
 // ── Availability badge (list view) ────────────────────────────────────────────
@@ -201,7 +220,7 @@ interface MatrixFilterBarProps {
 }
 
 function MatrixFilterBar({ data, filters, onChange, playerTypeOptions }: MatrixFilterBarProps) {
-  const clubs       = useMemo(() => {
+  const clubs = useMemo(() => {
     const map = new Map<string, string>()
     data.forEach(p => map.set(p.club_id, p.team_name))
     return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1]))
@@ -471,9 +490,9 @@ function applyFilters(data: PlayerPoolRow[], filters: PlayerPoolFilters): Player
 function applyMatrixFilters(data: PlayerPoolRow[], filters: MatrixFilters): PlayerPoolRow[] {
   return data
     .filter(p => !['Retired', 'Archived'].includes(p.status))
-    .filter(p => !filters.clubId       || p.club_id       === filters.clubId)
-    .filter(p => !filters.playerType   || p.player_type   === filters.playerType)
-    .filter(p => !filters.position     || p.position_primary === filters.position)
+    .filter(p => !filters.clubId     || p.club_id         === filters.clubId)
+    .filter(p => !filters.playerType || p.player_type     === filters.playerType)
+    .filter(p => !filters.position   || p.position_primary === filters.position)
     .filter(p => {
       if (!filters.positionCategory) return true
       const pos = p.position_primary as Position
@@ -499,7 +518,6 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
   const [selectedWindowIndex, setSelectedWindowIndex] = useState<number | null>(null)
   const [copied, setCopied]             = useState(false)
 
-  // Derive unique clubs that have players
   const clubs = useMemo(() => {
     const map = new Map<string, string>()
     data
@@ -510,7 +528,6 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
 
   const selectedClubName = clubs.find(([id]) => id === selectedClubId)?.[1] ?? ''
 
-  // Find the week for selected club + window
   const selectedWeek = useMemo<Week | undefined>(() => {
     if (!selectedClubId || selectedWindowIndex === null) return undefined
     const win = windows[selectedWindowIndex]
@@ -522,7 +539,6 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
     })
   }, [selectedClubId, selectedWindowIndex, weeks, windows])
 
-  // Non-responders for selected club + window
   const nonResponders = useMemo<PlayerPoolRow[]>(() => {
     if (!selectedClubId || selectedWindowIndex === null) return []
     return data
@@ -555,7 +571,7 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
     } catch {
-      // fallback: select a textarea
+      // clipboard unavailable
     }
   }
 
@@ -623,7 +639,6 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
       <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 59 }} />
       <div style={boxStyle}>
         <div style={modalStyle}>
-          {/* Header */}
           <div style={headerStyle}>
             <div>
               <p style={{ margin: 0, fontSize: '11px', fontWeight: '700', color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
@@ -638,7 +653,6 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
             </button>
           </div>
 
-          {/* Body */}
           <div style={bodyStyle}>
             {step === 1 && (
               <>
@@ -681,7 +695,6 @@ function ExportModal({ onClose, data, weeks, availabilityMatrix, windows }: Expo
                   {windows.map(win => <option key={win.index} value={win.index}>{win.label}</option>)}
                 </select>
 
-                {/* Preview */}
                 {selectedWindowIndex !== null && (
                   <div style={{ marginTop: '16px', padding: '12px 14px', background: '#F9FAFB', borderRadius: '8px', border: '1px solid #E5E7EB' }}>
                     {!selectedWeek ? (
@@ -736,15 +749,14 @@ interface MatrixViewProps {
   filters: MatrixFilters
   windows: DateWindow[]
   availabilityMatrix: AvailabilityMatrix
-  draftMap: Record<string, boolean>
   loading: boolean
-  onCellTap: (player: PlayerPoolRow, cell: MatrixCell) => void
+  onBadgeTap: (player: PlayerPoolRow, cell: MatrixCell, windowLabel: string) => void
+  onNameTap: (player: PlayerPoolRow) => void
 }
 
-function MatrixView({ data, filters, windows, availabilityMatrix, draftMap, loading, onCellTap }: MatrixViewProps) {
+function MatrixView({ data, filters, windows, availabilityMatrix, loading, onBadgeTap, onNameTap }: MatrixViewProps) {
   const filtered = useMemo(() => applyMatrixFilters(data, filters), [data, filters])
 
-  // Group by club, sorted by club name then player last name
   const clubGroups = useMemo(() => {
     const map = new Map<string, { name: string; players: PlayerPoolRow[] }>()
     filtered.forEach(p => {
@@ -752,7 +764,12 @@ function MatrixView({ data, filters, windows, availabilityMatrix, draftMap, load
       map.get(p.club_id)!.players.push(p)
     })
     return [...map.entries()]
-      .sort((a, b) => a[1].name.localeCompare(b[1].name))
+      .sort((a, b) => {
+        const ra = getClubRank(a[1].name)
+        const rb = getClubRank(b[1].name)
+        if (ra !== rb) return ra - rb
+        return a[1].name.localeCompare(b[1].name)
+      })
       .map(([clubId, { name, players }]) => ({
         clubId,
         name,
@@ -804,7 +821,6 @@ function MatrixView({ data, filters, windows, availabilityMatrix, draftMap, load
               </tr>
             ) : (
               clubGroups.flatMap(({ clubId, name, players }) => [
-                // Club group header
                 <tr key={`club-${clubId}`}>
                   <td
                     colSpan={1 + windows.length}
@@ -824,13 +840,12 @@ function MatrixView({ data, filters, windows, availabilityMatrix, draftMap, load
                   </td>
                 </tr>,
 
-                // Player rows
                 ...players.map((player, idx) => (
                   <tr
                     key={player.player_id}
                     style={{ borderBottom: idx < players.length - 1 ? '1px solid #F9FAFB' : undefined }}
                   >
-                    {/* Sticky name cell */}
+                    {/* Sticky name cell — taps open PlayerFormSheet */}
                     <td style={{
                       position: 'sticky',
                       left: 0,
@@ -839,24 +854,31 @@ function MatrixView({ data, filters, windows, availabilityMatrix, draftMap, load
                       padding: '10px 14px',
                       borderRight: '1px solid #F3F4F6',
                     }}>
-                      <span style={{ fontSize: '13px', fontWeight: '600', color: '#111827' }}>
+                      <button
+                        onClick={() => onNameTap(player)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          cursor: 'pointer',
+                          fontSize: '13px',
+                          fontWeight: '600',
+                          color: '#111827',
+                          textAlign: 'left',
+                        }}
+                      >
                         {player.first_name} {player.last_name}
-                      </span>
-                      {draftMap[player.player_id] && (
-                        <span style={{ marginLeft: '6px', fontSize: '10px', fontWeight: '700', color: '#0062F4', background: '#E8F0FE', padding: '1px 5px', borderRadius: '4px' }}>
-                          DRAFTED
-                        </span>
-                      )}
+                      </button>
                     </td>
 
-                    {/* Availability cells */}
+                    {/* Availability cells — taps open QuickOverrideSheet */}
                     {windows.map(win => {
                       const cell = availabilityMatrix[player.player_id]?.[win.index]
                       const tappable = cell?.status !== 'No Game'
                       return (
                         <td
                           key={win.index}
-                          onClick={() => tappable && onCellTap(player, cell ?? { status: 'No Response' })}
+                          onClick={() => tappable && onBadgeTap(player, cell ?? { status: 'No Response' }, win.label)}
                           style={{
                             padding: '10px 14px',
                             cursor: tappable ? 'pointer' : 'default',
@@ -883,20 +905,25 @@ function MatrixView({ data, filters, windows, availabilityMatrix, draftMap, load
 // ── Main page ──────────────────────────────────────────────────────────────────
 
 export default function RfcPlayerPool() {
-  const { data, loading, error, playerTypeOptions, windows, weeks, availabilityMatrix, draftMap } = useRFCPlayerPool()
+  const { user } = useAuth()
+  const { data, loading, error, playerTypeOptions, windows, weeks, availabilityMatrix, refetch } = useRFCPlayerPool()
 
   const [view, setView]                 = useState<'list' | 'matrix'>('list')
   const [listFilters, setListFilters]   = useState<PlayerPoolFilters>({})
   const [matrixFilters, setMatrixFilters] = useState<MatrixFilters>({})
   const [selectedListPlayer, setSelectedListPlayer] = useState<PlayerPoolRow | null>(null)
   const [selectedFormPlayer, setSelectedFormPlayer] = useState<Player | null>(null)
-  const [selectedCellData, setSelectedCellData]     = useState<MatrixCell | null>(null)
   const [fetchingPlayer, setFetchingPlayer] = useState(false)
   const [exportOpen, setExportOpen]     = useState(false)
+  const [overrideTarget, setOverrideTarget] = useState<{
+    player: PlayerPoolRow
+    cell: MatrixCell
+    windowLabel: string
+  } | null>(null)
 
   const filteredListData = useMemo(() => applyFilters(data, listFilters), [data, listFilters])
 
-  const handleCellTap = useCallback(async (player: PlayerPoolRow, cell: MatrixCell) => {
+  const handleNameTap = useCallback(async (player: PlayerPoolRow) => {
     if (fetchingPlayer) return
     setFetchingPlayer(true)
     const { data: playerData, error: fetchErr } = await supabase
@@ -907,9 +934,28 @@ export default function RfcPlayerPool() {
     setFetchingPlayer(false)
     if (playerData && !fetchErr) {
       setSelectedFormPlayer(playerData as Player)
-      setSelectedCellData(cell)
     }
   }, [fetchingPlayer])
+
+  const handleBadgeTap = useCallback((player: PlayerPoolRow, cell: MatrixCell, windowLabel: string) => {
+    setOverrideTarget({ player, cell, windowLabel })
+  }, [])
+
+  const handleStatusOverride = useCallback(async (status: Availability) => {
+    if (!overrideTarget) return
+    const { player, cell } = overrideTarget
+    if (!cell.weekId) return
+    setOverrideTarget(null)
+    await supabase.from('availability_responses').upsert({
+      week_id: cell.weekId,
+      player_id: player.player_id,
+      club_id: player.club_id,
+      availability: status,
+      overridden_by: user?.id ?? null,
+      overridden_by_email: user?.email ?? null,
+    }, { onConflict: 'week_id,player_id' })
+    refetch()
+  }, [overrideTarget, user, refetch])
 
   return (
     <div className="p-6">
@@ -1076,23 +1122,132 @@ export default function RfcPlayerPool() {
             filters={matrixFilters}
             windows={windows}
             availabilityMatrix={availabilityMatrix}
-            draftMap={draftMap}
             loading={loading}
-            onCellTap={handleCellTap}
+            onBadgeTap={handleBadgeTap}
+            onNameTap={handleNameTap}
           />
         </>
       )}
 
-      {/* God Mode player form (matrix cell tap) */}
+      {/* God Mode player form (name tap) */}
       {selectedFormPlayer && (
         <PlayerFormSheet
           player={selectedFormPlayer}
-          onClose={() => { setSelectedFormPlayer(null); setSelectedCellData(null) }}
-          onSaved={() => { setSelectedFormPlayer(null); setSelectedCellData(null) }}
+          onClose={() => setSelectedFormPlayer(null)}
+          onSaved={() => { setSelectedFormPlayer(null); refetch() }}
           readOnly={false}
-          weekNote={selectedCellData?.note}
         />
       )}
+
+      {/* Quick Override Sheet (badge tap) */}
+      {overrideTarget && (() => {
+        const { player, cell, windowLabel } = overrideTarget
+        const currentStatus = (cell.status !== 'No Response' && cell.status !== 'No Game')
+          ? cell.status as Availability
+          : null
+        const hasNote = !!cell.note?.trim()
+        return (
+          <>
+            <div
+              onClick={() => setOverrideTarget(null)}
+              style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 200 }}
+            />
+            <div style={{
+              position: 'fixed', top: '50%', left: '50%',
+              transform: 'translate(-50%, -50%)',
+              zIndex: 201,
+              background: '#FFFFFF',
+              borderRadius: 16,
+              width: 'calc(100% - 48px)', maxWidth: 340,
+              overflow: 'hidden',
+              boxShadow: '0 20px 60px rgba(0,0,0,0.25)',
+            }}>
+              {/* Header */}
+              <div style={{
+                background: '#FFFFFF',
+                borderBottom: '1px solid #E5E7EB',
+                padding: '14px 16px',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              }}>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 700, color: '#111827' }}>
+                    {player.first_name} {player.last_name}
+                  </div>
+                  <div style={{ fontSize: 12, color: '#6B7280', marginTop: 2 }}>{windowLabel}</div>
+                </div>
+                <button
+                  onClick={() => setOverrideTarget(null)}
+                  style={{
+                    background: '#F3F4F6', border: 'none', borderRadius: '50%',
+                    width: 28, height: 28, cursor: 'pointer', flexShrink: 0,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  }}
+                  aria-label="Close"
+                >
+                  <X size={14} color="#6B7280" />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div style={{ padding: '14px 16px' }}>
+                {hasNote && (
+                  <div style={{
+                    background: '#FFFBEB', borderRadius: 8, borderLeft: '3px solid #F59E0B',
+                    padding: '8px 12px', marginBottom: 12,
+                  }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, color: '#92400E', marginBottom: 3, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                      Player Note
+                    </div>
+                    <div style={{ fontSize: 12, color: '#78350F', lineHeight: 1.5 }}>{cell.note!.trim()}</div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {([
+                    { label: 'Available' as Availability, color: '#15803D', activeBg: '#DCFCE7', activeBorder: '#86EFAC' },
+                    { label: 'TBC' as Availability, color: '#B45309', activeBg: '#FEF3C7', activeBorder: '#FCD34D' },
+                    { label: 'Unavailable' as Availability, color: '#B91C1C', activeBg: '#FEE2E2', activeBorder: '#FCA5A5' },
+                  ]).map(({ label, color, activeBg, activeBorder }) => {
+                    const isActive = currentStatus === label
+                    return (
+                      <button
+                        key={label}
+                        onClick={() => handleStatusOverride(label)}
+                        style={{
+                          width: '100%', minHeight: 42,
+                          padding: '10px 14px', borderRadius: 8,
+                          border: `${isActive ? '2px' : '1px'} solid ${isActive ? activeBorder : '#E5E7EB'}`,
+                          background: isActive ? activeBg : '#FAFAFA',
+                          color: isActive ? color : '#374151',
+                          fontSize: 14, fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        }}
+                      >
+                        <span>{label}</span>
+                        {isActive && <span style={{ fontSize: 14, color }}>✓</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Audit footer */}
+              <div style={{
+                borderTop: '1px solid #F3F4F6',
+                padding: '10px 16px',
+                fontSize: 10, color: '#9CA3AF', textAlign: 'center',
+              }}>
+                {cell.overriddenByEmail
+                  ? `Updated by ${cell.overriddenByEmail}${cell.updatedAt ? ` · ${formatAuditTime(cell.updatedAt)}` : ''}`
+                  : currentStatus
+                  ? 'Updated by player'
+                  : 'No previous record'}
+              </div>
+            </div>
+          </>
+        )
+      })()}
 
       {/* Export modal */}
       {exportOpen && (

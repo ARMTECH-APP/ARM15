@@ -2,8 +2,9 @@
 // Phase 17.5 — Fetches all players across RDO-managed clubs via RPC
 // Phase 17.8 — Also fetches club settings player types for dynamic filter options
 // Phase 20.2.0 — Upgraded to Regional Data Fetcher with availability matrix
+// Phase 20.2.1 — Deduplication fix, audit fields, refetch trigger
 
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useCallback } from 'react'
 import { supabase, type PlayerPoolRow, type Week, type AvailabilityResponse } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 
@@ -20,6 +21,8 @@ export interface MatrixCell {
   status: CellStatus
   weekId?: string
   note?: string
+  overriddenByEmail?: string
+  updatedAt?: string
 }
 
 export type AvailabilityMatrix = Record<string, Record<number, MatrixCell>>
@@ -55,6 +58,9 @@ export function useRFCPlayerPool() {
   const [clubIds, setClubIds] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [fetchKey, setFetchKey] = useState(0)
+
+  const refetch = useCallback(() => setFetchKey(k => k + 1), [])
 
   const windows = useMemo(() => getDateWindows(), [])
 
@@ -87,7 +93,13 @@ export function useRFCPlayerPool() {
         if (poolResult.error) throw new Error(poolResult.error.message)
         if (clubAccessResult.error) throw new Error(clubAccessResult.error.message)
 
-        const poolData = (poolResult.data as PlayerPoolRow[]) ?? []
+        // Deduplicate by player_id — RPC left-join on responses produces one row per response
+        const seen = new Map<string, PlayerPoolRow>()
+        ;((poolResult.data as PlayerPoolRow[]) ?? []).forEach(row => {
+          if (!seen.has(row.player_id)) seen.set(row.player_id, row)
+        })
+        const poolData = [...seen.values()]
+
         const ids = (clubAccessResult.data ?? []).map(r => r.club_id)
 
         setData(poolData)
@@ -146,10 +158,9 @@ export function useRFCPlayerPool() {
 
     fetchPlayerPool()
     return () => { ignore = true }
-  }, [user, role])
+  }, [user, role, fetchKey])
 
   const availabilityMatrix = useMemo<AvailabilityMatrix>(() => {
-    // Map each club to its week per window
     const clubWindowWeek: Record<string, Record<number, Week>> = {}
     for (const week of weeks) {
       const cid = week.club_id!
@@ -163,10 +174,14 @@ export function useRFCPlayerPool() {
       }
     }
 
-    // Response lookup: `weekId:playerId` → response
+    // Keep only the latest response per player per week
     const respMap: Record<string, AvailabilityResponse> = {}
     for (const r of responses) {
-      respMap[`${r.week_id}:${r.player_id}`] = r
+      const key = `${r.week_id}:${r.player_id}`
+      const existing = respMap[key]
+      if (!existing || new Date(r.updated_at) > new Date(existing.updated_at)) {
+        respMap[key] = r
+      }
     }
 
     const matrix: AvailabilityMatrix = {}
@@ -179,7 +194,13 @@ export function useRFCPlayerPool() {
         } else {
           const resp = respMap[`${week.id}:${player.player_id}`]
           matrix[player.player_id][win.index] = resp
-            ? { status: resp.availability as CellStatus, weekId: week.id, note: resp.availability_note ?? undefined }
+            ? {
+                status: resp.availability as CellStatus,
+                weekId: week.id,
+                note: resp.availability_note ?? undefined,
+                overriddenByEmail: resp.overridden_by_email ?? undefined,
+                updatedAt: resp.updated_at,
+              }
             : { status: 'No Response', weekId: week.id }
         }
       }
@@ -197,5 +218,6 @@ export function useRFCPlayerPool() {
     weeks,
     availabilityMatrix,
     draftMap,
+    refetch,
   }
 }
