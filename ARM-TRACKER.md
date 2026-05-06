@@ -1,12 +1,11 @@
 # ARM — Build Tracker
-**Last updated: 2026-04-29 20:26**
-**Current position: Phase 19.2 implemented (Availability Form Profile Update Phone & Birthday). All of Phase 19 (19.0, 19.0.1, 19.1, 19.2) now complete.**
+**Last updated: 2026-04-30 21:30**
+**Current position: Phase 20.1–20.1.4 implemented. All brand color migration, sidebar correction, Selection Board bug fixes, and export caps toggle complete.**
 
 ---
 
 ## How to use this file
 
-- **Tech Lead updates this file** after each phase completion (Rule 5).
 - Status values: `✅ Done` · `▶ Next` · `🔁 Needs Redo` · `⏳ Pending`
 - Corrections go in the **Corrections Queue** below — not in the PRD.
 - When a Needs Redo item is fixed, move it to Done and clear it from the queue.
@@ -62,9 +61,9 @@
 | 20.1 | Logo & Theme Color Overhaul — Brand color palette defined in tailwind.config.js | ✅ Done |
 | 20.1.1 | Full Purple-to-Blue Color Migration — 17 files migrated from purple (#6B21A8) to blue (#0062F4) brand tokens | ✅ Done |
 | 20.1.2 | Sidebar Color Correction — Sidebar bg-brand-dark → bg-brand, nav hover restyled, borders use white/20 | ✅ Done |
-| 20.1.3 | Selection Board Bug Fixes — Drag & drop snaps back on filled slots, capacity-aware "+" assign | **▶ Next** |
-| 20.1.4 | Customizable Export Caps — [scope defined in spec] | ⏳ Pending |
-| 20.1.5 | Selection Indicators — [scope defined in spec] | ⏳ Pending |
+| 20.1.3 | Selection Board Bug Fixes — Drag & drop snaps back on filled slots, capacity-aware "+" assign | ✅ Done (2026-04-30) |
+| 20.1.4 | Customizable Export Caps — Toggle in ClubSettings for caps on WhatsApp/PDF exports | ✅ Done (2026-04-30) |
+| 20.1.5 | Global Selection Indicators — Blue dot next to selected players in Grid + PoolSheet | **▶ Next** |
 
 ---
 
@@ -144,8 +143,7 @@
 - GitHub: https://github.com/Razorlovesrugby/arm-app.git
 - Vercel: https://arm-app-black.vercel.app
 - Git identity: raysairaijimckenzie@gmail.com / Razorlovesrugby
-- Supabase migrations applied: 001–021
-- **Current Git Commit:** d375302cd2f02cd62fbb68af197d05c84a217767
+- Supabase migrations applied: 001–035
 - **Recurring note:** GitHub push blocked by VM network proxy. Run `git push origin main` from terminal or Codespaces after each session.
 
 ---
