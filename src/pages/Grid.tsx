@@ -25,8 +25,17 @@ function formatDate(dateStr: string): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}`
 }
 
+function formatAuditTime(isoStr: string): string {
+  const d = new Date(isoStr)
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const h = d.getHours() % 12 || 12
+  const mins = d.getMinutes().toString().padStart(2, '0')
+  const ampm = d.getHours() >= 12 ? 'PM' : 'AM'
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} at ${h}:${mins} ${ampm}`
+}
+
 export default function Grid() {
-  const { players, weeks, matrix, noteMatrix, selectionLookup, loading, error, refetch } = useGrid()
+  const { players, weeks, matrix, noteMatrix, auditMatrix, selectionLookup, loading, error, refetch, updateAvailability } = useGrid()
 
   const [posFilter, setPosFilter] = useState<PosFilter>('all')
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null)
@@ -36,6 +45,7 @@ export default function Grid() {
   const [exportWeekId, setExportWeekId] = useState<string>('')
   const [exportSelected, setExportSelected] = useState<Set<string>>(new Set())
   const [exportCopied, setExportCopied] = useState(false)
+  const [cellMenu, setCellMenu] = useState<{ playerId: string; weekId: string } | null>(null)
 
   const visiblePlayers = useMemo(() => {
     if (posFilter === 'all') return players
@@ -301,13 +311,18 @@ export default function Grid() {
                     const isDrafted = av === 'Available' && (selectionLookup[week.id]?.has(player.id) ?? false)
                     const style = av ? STATUS_STYLE[av] : null
                     return (
-                      <td key={week.id} style={{
-                        borderBottom: '1px solid #E5E7EB',
-                        borderRight: '1px solid #F3F4F6',
-                        padding: '8px 12px',
-                        textAlign: 'center',
-                        verticalAlign: 'middle',
-                      }}>
+                      <td
+                        key={week.id}
+                        onClick={() => setCellMenu({ playerId: player.id, weekId: week.id })}
+                        style={{
+                          borderBottom: '1px solid #E5E7EB',
+                          borderRight: '1px solid #F3F4F6',
+                          padding: '8px 12px',
+                          textAlign: 'center',
+                          verticalAlign: 'middle',
+                          cursor: 'pointer',
+                        }}
+                      >
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
                           {style ? (
                             <span style={{
@@ -369,6 +384,90 @@ export default function Grid() {
           onSaved={() => { closeProfile(); refetch() }}
         />
       )}
+
+      {/* Cell override popover */}
+      {cellMenu && (() => {
+        const { playerId, weekId } = cellMenu
+        const cellPlayer = players.find(p => p.id === playerId)
+        const cellWeek = weeks.find(w => w.id === weekId)
+        const currentAv = matrix[playerId]?.[weekId] ?? null
+        const audit = auditMatrix[playerId]?.[weekId] ?? null
+        const auditText = audit?.overridden_by_email
+          ? `Updated by ${audit.overridden_by_email}${audit.updated_at ? ` · ${formatAuditTime(audit.updated_at)}` : ''}`
+          : currentAv ? 'Submitted by Player' : null
+
+        return (
+          <div
+            onClick={() => setCellMenu(null)}
+            style={{
+              position: 'fixed', inset: 0,
+              background: 'rgba(0,0,0,0.5)',
+              zIndex: 200,
+              display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
+            }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              style={{
+                background: '#FFFFFF',
+                borderRadius: '16px 16px 0 0',
+                padding: '20px 20px 36px',
+                width: '100%',
+                maxWidth: 520,
+                boxSizing: 'border-box',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: '#111827' }}>{cellPlayer?.name}</div>
+                  <div style={{ fontSize: 12, color: '#6B7280', marginTop: 2 }}>{cellWeek?.label}</div>
+                </div>
+                <button
+                  onClick={() => setCellMenu(null)}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 22, color: '#6B7280', lineHeight: 1, padding: 4 }}
+                  aria-label="Close"
+                >×</button>
+              </div>
+
+              {auditText && (
+                <div style={{
+                  fontSize: 11, color: '#6B7280',
+                  background: '#F9FAFB', borderRadius: 8,
+                  padding: '7px 10px', marginBottom: 14,
+                }}>
+                  {auditText}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8 }}>
+                {(['Available', 'TBC', 'Unavailable'] as const).map(status => {
+                  const s = STATUS_STYLE[status]
+                  const isActive = currentAv === status
+                  return (
+                    <button
+                      key={status}
+                      onClick={() => {
+                        setCellMenu(null)
+                        updateAvailability(playerId, weekId, status)
+                      }}
+                      style={{
+                        flex: 1, padding: '11px 4px',
+                        borderRadius: 10,
+                        border: isActive ? 'none' : '1px solid #E5E7EB',
+                        background: isActive ? s.bg : '#FFFFFF',
+                        color: isActive ? s.color : '#374151',
+                        fontSize: 13, fontWeight: 600, cursor: 'pointer',
+                      }}
+                    >
+                      {status}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* Export Availability modal */}
       {exportOpen && (

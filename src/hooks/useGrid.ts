@@ -2,6 +2,14 @@ import { useEffect, useState, useCallback, useMemo } from 'react'
 import { supabase, AvailabilityResponse, Availability, Position, SelectionLookup } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 
+export interface AuditInfo {
+  overridden_by: string | null
+  overridden_by_email: string | null
+  updated_at: string | null
+}
+
+export type AuditMatrix = Record<string, Record<string, AuditInfo | null>>
+
 export interface GridPlayer {
   id: string
   name: string
@@ -32,10 +40,12 @@ export interface UseGridResult {
   weeks: GridWeek[]
   matrix: AvailabilityMatrix
   noteMatrix: NoteMatrix
+  auditMatrix: AuditMatrix
   selectionLookup: SelectionLookup
   loading: boolean
   error: string | null
   refetch: () => void
+  updateAvailability: (playerId: string, weekId: string, availability: Availability) => Promise<void>
 }
 
 export function useGrid(): UseGridResult {
@@ -108,7 +118,7 @@ export function useGrid(): UseGridResult {
     const [respResult, selectionsResult] = await Promise.all([
       supabase
         .from('availability_responses')
-        .select('player_id, week_id, availability, availability_note')
+        .select('player_id, week_id, availability, availability_note, overridden_by, overridden_by_email, updated_at')
         .in('player_id', Array.isArray(playerIds) ? playerIds : [])
         .in('week_id', Array.isArray(weekIds) ? weekIds : [])
         .order('created_at', { ascending: true }),
@@ -155,6 +165,19 @@ export function useGrid(): UseGridResult {
     return m
   }, [responses])
 
+  const auditMatrix = useMemo<AuditMatrix>(() => {
+    const m: AuditMatrix = {}
+    for (const r of responses) {
+      if (!m[r.player_id]) m[r.player_id] = {}
+      m[r.player_id][r.week_id] = {
+        overridden_by: r.overridden_by ?? null,
+        overridden_by_email: r.overridden_by_email ?? null,
+        updated_at: r.updated_at ?? null,
+      }
+    }
+    return m
+  }, [responses])
+
   const selectionLookup = useMemo<SelectionLookup>(() => {
     const lookup: SelectionLookup = {}
     for (const sel of selectionRows) {
@@ -166,5 +189,52 @@ export function useGrid(): UseGridResult {
     return lookup
   }, [selectionRows])
 
-  return { players, weeks, matrix, noteMatrix, selectionLookup, loading, error, refetch: fetchAll }
+  const updateAvailability = useCallback(async (playerId: string, weekId: string, availability: Availability) => {
+    if (!activeClubId) return
+    const { data: { session } } = await supabase.auth.getSession()
+    const user = session?.user ?? null
+    const now = new Date().toISOString()
+
+    setResponses(prev => {
+      const existing = prev.find(r => r.player_id === playerId && r.week_id === weekId)
+      if (existing) {
+        return prev.map(r =>
+          r.player_id === playerId && r.week_id === weekId
+            ? { ...r, availability, overridden_by: user?.id ?? null, overridden_by_email: user?.email ?? null, updated_at: now }
+            : r
+        )
+      }
+      return [...prev, {
+        id: `temp-${playerId}-${weekId}`,
+        club_id: activeClubId,
+        week_id: weekId,
+        player_id: playerId,
+        availability,
+        submitted_primary_position: null,
+        submitted_secondary_positions: [],
+        availability_note: null,
+        overridden_by: user?.id ?? null,
+        overridden_by_email: user?.email ?? null,
+        updated_at: now,
+        created_at: now,
+      }]
+    })
+
+    await supabase
+      .from('availability_responses')
+      .upsert(
+        {
+          player_id: playerId,
+          week_id: weekId,
+          club_id: activeClubId,
+          availability,
+          overridden_by: user?.id ?? null,
+          overridden_by_email: user?.email ?? null,
+          updated_at: now,
+        },
+        { onConflict: 'player_id,week_id' }
+      )
+  }, [activeClubId])
+
+  return { players, weeks, matrix, noteMatrix, auditMatrix, selectionLookup, loading, error, refetch: fetchAll, updateAvailability }
 }

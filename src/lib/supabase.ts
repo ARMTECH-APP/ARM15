@@ -140,6 +140,9 @@ export interface AvailabilityResponse {
   submitted_primary_position: Position | null
   submitted_secondary_positions: Position[]
   availability_note: string | null
+  overridden_by: string | null
+  overridden_by_email: string | null
+  updated_at: string
   created_at: string
 }
 
