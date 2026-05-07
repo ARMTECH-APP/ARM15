@@ -800,27 +800,7 @@ export default function Weeks() {
   const { clubSettings } = useClubSettings()
   const [showCreate, setShowCreate] = useState(false)
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null)
-  const [masterLinkCopied, setMasterLinkCopied] = useState(false)
   const navigate = useNavigate()
-
-  const clubSlug = clubSettings?.slug
-
-  async function handleCopyMasterLink() {
-    if (!clubSlug) return
-    const url = `${window.location.origin}/hub/${clubSlug}`
-    try {
-      await navigator.clipboard.writeText(url)
-    } catch {
-      const el = document.createElement('textarea')
-      el.value = url
-      document.body.appendChild(el)
-      el.select()
-      document.execCommand('copy')
-      document.body.removeChild(el)
-    }
-    setMasterLinkCopied(true)
-    setTimeout(() => setMasterLinkCopied(false), 2000)
-  }
 
   // Derive sorted unique months from open weeks
   const availableMonths = useMemo(() => {
@@ -884,29 +864,7 @@ export default function Weeks() {
       <div style={{ padding: '16px', maxWidth: '680px', margin: '0 auto', paddingBottom: '80px' }}>
 
         {/* Toolbar */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', gap: '8px' }}>
-          {clubSlug ? (
-            <button
-              onClick={handleCopyMasterLink}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '6px',
-                padding: '10px 14px', minHeight: '44px',
-                borderRadius: '8px',
-                border: '1px solid #BFDBFE',
-                background: masterLinkCopied ? '#DCFCE7' : '#EFF6FF',
-                color: masterLinkCopied ? '#15803D' : '#0062F4',
-                fontSize: '14px', fontWeight: '600',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                transition: 'background 0.15s, color 0.15s',
-              }}
-            >
-              {masterLinkCopied ? <Check size={16} /> : <Link size={16} />}
-              {masterLinkCopied ? 'Copied!' : 'Copy Master Link'}
-            </button>
-          ) : (
-            <div />
-          )}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
           <button
             onClick={() => setShowCreate(true)}
             style={{

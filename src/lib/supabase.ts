@@ -20,7 +20,6 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey)
 export interface Club {
   id: string
   name: string
-  slug: string | null
   created_at: string
 }
 
@@ -200,7 +199,6 @@ export interface ClubSettings {
   id: string
   club_id?: string // Optional during expansion phase
   club_name: string
-  slug?: string | null // Phase 21.0 — surfaced from clubs table for the Hub editor
   primary_color: string
   secondary_color: string
   logo_url: string | null
