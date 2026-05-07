@@ -20,7 +20,11 @@ interface StoredIdentity {
   name: string
   phone: string
   playerId?: string  // populated after first successful match
+  email?: string
+  birthday?: string
 }
+
+const PLACEHOLDER_DOB = '2000-01-01'
 
 function readIdentity(): StoredIdentity | null {
   try {
@@ -54,6 +58,8 @@ interface HubState {
   clubName: string
   player: Player | null
   matches: HubMatch[]
+  requireContactInfo: boolean
+  requireBirthday: boolean
   errorMsg?: string
 }
 
@@ -79,6 +85,7 @@ export default function PlayerHub() {
   const { slug } = useParams<{ slug: string }>()
   const [state, setState] = useState<HubState>({
     status: 'loading', clubId: null, clubName: '', player: null, matches: [],
+    requireContactInfo: false, requireBirthday: false,
   })
   const [identity, setIdentity] = useState<StoredIdentity | null>(() => readIdentity())
   const [profileSaved, setProfileSaved] = useState(false)
@@ -101,6 +108,16 @@ export default function PlayerHub() {
     const clubId = club.id as string
     const clubName = club.name as string
 
+    // 1b. Fetch club_settings for data-collection flags (Phase 21.1)
+    const { data: settingsRow } = await supabase
+      .from('club_settings')
+      .select('require_contact_info, require_birthday')
+      .eq('club_id', clubId)
+      .limit(1)
+      .maybeSingle()
+    const requireContactInfo = (settingsRow?.require_contact_info as boolean | null) ?? false
+    const requireBirthday = (settingsRow?.require_birthday as boolean | null) ?? false
+
     // 2. Match player if we have stored identity
     let player: Player | null = null
     if (identity?.phone && identity?.name) {
@@ -116,10 +133,17 @@ export default function PlayerHub() {
         return false
       }) ?? null
       player = matched
-      if (matched && identity.playerId !== matched.id) {
-        const next = { ...identity, playerId: matched.id }
-        writeIdentity(next)
-        setIdentity(next)
+      if (matched) {
+        const next: StoredIdentity = { ...identity, playerId: matched.id }
+        // Hydrate email/birthday from player record if not already in localStorage
+        if (!next.email && matched.email) next.email = matched.email
+        if (!next.birthday && matched.date_of_birth && matched.date_of_birth !== PLACEHOLDER_DOB) {
+          next.birthday = matched.date_of_birth
+        }
+        if (JSON.stringify(next) !== JSON.stringify(identity)) {
+          writeIdentity(next)
+          setIdentity(next)
+        }
       }
     }
 
@@ -161,15 +185,20 @@ export default function PlayerHub() {
         .sort((a, b) => a.week.start_date.localeCompare(b.week.start_date))
     }
 
-    setState({ status: 'ready', clubId, clubName, player, matches })
+    setState({ status: 'ready', clubId, clubName, player, matches, requireContactInfo, requireBirthday })
   }, [slug, identity])
 
   useEffect(() => { void loadHub() }, [loadHub])
 
   // ── Handlers ────────────────────────────────────────────────────────────────
 
-  const handleOnboard = useCallback((name: string, phone: string) => {
-    const next: StoredIdentity = { name: name.trim(), phone: phone.trim() }
+  const handleOnboard = useCallback((name: string, phone: string, email?: string, birthday?: string) => {
+    const next: StoredIdentity = {
+      name: name.trim(),
+      phone: phone.trim(),
+      ...(email ? { email: email.trim() } : {}),
+      ...(birthday ? { birthday } : {}),
+    }
     writeIdentity(next)
     setIdentity(next)
   }, [])
@@ -184,6 +213,13 @@ export default function PlayerHub() {
     weekId: string, availability: Availability, note: string,
   ) => {
     if (!state.player || !state.clubId) return { ok: false, error: 'No player' }
+    // Phase 21.1 — guard mandatory profile fields before accepting any submission
+    if (state.requireContactInfo && !identity?.email?.trim()) {
+      return { ok: false, error: 'Please add your email address to your profile before submitting.' }
+    }
+    if (state.requireBirthday && (!identity?.birthday || identity.birthday === PLACEHOLDER_DOB)) {
+      return { ok: false, error: 'Please add your birthday to your profile before submitting.' }
+    }
     const { error } = await supabase
       .from('availability_responses')
       .upsert({
@@ -199,17 +235,26 @@ export default function PlayerHub() {
   }, [state.player, state.clubId, loadHub])
 
   const handleProfileSave = useCallback(async (
-    primary: Position | '', secondary: Position[],
+    primary: Position | '', secondary: Position[], email?: string, birthday?: string,
   ) => {
     if (!state.player) return { ok: false, error: 'No player' }
+    const patch: Record<string, unknown> = {
+      primary_position: primary || null,
+      secondary_positions: secondary,
+    }
+    if (email) patch.email = email
+    if (birthday && birthday !== PLACEHOLDER_DOB) patch.date_of_birth = birthday
     const { error } = await supabase
       .from('players')
-      .update({
-        primary_position: primary || null,
-        secondary_positions: secondary,
-      })
+      .update(patch)
       .eq('id', state.player.id)
     if (error) return { ok: false, error: error.message }
+    // Persist to localStorage
+    if (identity && (email || birthday)) {
+      const next = { ...identity, ...(email ? { email } : {}), ...(birthday ? { birthday } : {}) }
+      writeIdentity(next)
+      setIdentity(next)
+    }
     setProfileSaved(true)
     setTimeout(() => setProfileSaved(false), 2500)
     setState(s => s.player ? {
@@ -217,7 +262,7 @@ export default function PlayerHub() {
       player: { ...s.player, primary_position: primary || null, secondary_positions: secondary } as Player,
     } : s)
     return { ok: true }
-  }, [state.player])
+  }, [state.player, identity])
 
   // ── Render ──────────────────────────────────────────────────────────────────
 
@@ -263,6 +308,8 @@ export default function PlayerHub() {
         identity={identity}
         player={state.player}
         profileSaved={profileSaved}
+        requireContactInfo={state.requireContactInfo}
+        requireBirthday={state.requireBirthday}
         onOnboard={handleOnboard}
         onEdit={handleEditIdentity}
         onSave={handleProfileSave}
@@ -282,28 +329,44 @@ export default function PlayerHub() {
 // ── Profile header ────────────────────────────────────────────────────────────
 
 function ProfileHeader({
-  clubName, identity, player, profileSaved, onOnboard, onEdit, onSave,
+  clubName, identity, player, profileSaved, requireContactInfo, requireBirthday,
+  onOnboard, onEdit, onSave,
 }: {
   clubName: string
   identity: StoredIdentity | null
   player: Player | null
   profileSaved: boolean
-  onOnboard: (name: string, phone: string) => void
+  requireContactInfo: boolean
+  requireBirthday: boolean
+  onOnboard: (name: string, phone: string, email?: string, birthday?: string) => void
   onEdit: () => void
-  onSave: (primary: Position | '', secondary: Position[]) => Promise<{ ok: boolean; error?: string }>
+  onSave: (primary: Position | '', secondary: Position[], email?: string, birthday?: string) => Promise<{ ok: boolean; error?: string }>
 }) {
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
+  const [email, setEmail] = useState('')
+  const [birthday, setBirthday] = useState('')
   const [submitErr, setSubmitErr] = useState('')
 
   const [primary, setPrimary] = useState<Position | ''>(player?.primary_position ?? '')
   const [secondary, setSecondary] = useState<Position[]>(player?.secondary_positions ?? [])
+  const [editEmail, setEditEmail] = useState(identity?.email ?? '')
+  const [editBirthday, setEditBirthday] = useState(
+    identity?.birthday && identity.birthday !== PLACEHOLDER_DOB ? identity.birthday : ''
+  )
   const [savingProfile, setSavingProfile] = useState(false)
 
   useEffect(() => {
     setPrimary(player?.primary_position ?? '')
     setSecondary(player?.secondary_positions ?? [])
   }, [player])
+
+  useEffect(() => {
+    setEditEmail(identity?.email ?? '')
+    setEditBirthday(
+      identity?.birthday && identity.birthday !== PLACEHOLDER_DOB ? identity.birthday : ''
+    )
+  }, [identity])
 
   const isOnboarding = !identity
 
@@ -314,12 +377,24 @@ function ProfileHeader({
       setSubmitErr('Name and phone are both required')
       return
     }
-    onOnboard(name, phone)
+    if (requireContactInfo && !email.trim()) {
+      setSubmitErr('Email address is required')
+      return
+    }
+    if (requireContactInfo && email.trim() && !(email.includes('@') && email.includes('.'))) {
+      setSubmitErr('Enter a valid email address')
+      return
+    }
+    if (requireBirthday && !birthday) {
+      setSubmitErr('Birthday is required')
+      return
+    }
+    onOnboard(name, phone, email || undefined, birthday || undefined)
   }
 
   async function handleSavePositions() {
     setSavingProfile(true)
-    await onSave(primary, secondary)
+    await onSave(primary, secondary, editEmail || undefined, editBirthday || undefined)
     setSavingProfile(false)
   }
 
@@ -328,8 +403,12 @@ function ProfileHeader({
     const sameSecondary =
       secondary.length === (player.secondary_positions?.length ?? 0) &&
       secondary.every(p => player.secondary_positions?.includes(p))
-    return primary !== (player.primary_position ?? '') || !sameSecondary
-  }, [primary, secondary, player])
+    const emailChanged = requireContactInfo && editEmail !== (identity?.email ?? '')
+    const birthdayChanged = requireBirthday && editBirthday !== (
+      identity?.birthday && identity.birthday !== PLACEHOLDER_DOB ? identity.birthday : ''
+    )
+    return primary !== (player.primary_position ?? '') || !sameSecondary || emailChanged || birthdayChanged
+  }, [primary, secondary, player, editEmail, editBirthday, identity, requireContactInfo, requireBirthday])
 
   return (
     <header className="sticky top-0 z-20 bg-gray-50 border-b border-gray-200">
@@ -342,21 +421,39 @@ function ProfileHeader({
         {isOnboarding ? (
           <form onSubmit={handleOnboardSubmit} className="space-y-2">
             <p className="text-sm text-gray-600">
-              Welcome — enter your name and phone to get started.
+              Welcome — enter your details to get started.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
                 value={name} onChange={e => setName(e.target.value)}
-                placeholder="Full name"
+                placeholder="Full name *"
                 className="px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
               />
               <input
                 type="tel" inputMode="tel"
                 value={phone} onChange={e => setPhone(e.target.value)}
-                placeholder="Phone number"
+                placeholder="Phone number *"
                 className="px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
               />
             </div>
+            {requireContactInfo && (
+              <input
+                type="email"
+                value={email} onChange={e => setEmail(e.target.value)}
+                placeholder="Email address *"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
+              />
+            )}
+            {requireBirthday && (
+              <div>
+                <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Birthday *</label>
+                <input
+                  type="date"
+                  value={birthday} onChange={e => setBirthday(e.target.value)}
+                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
+                />
+              </div>
+            )}
             {submitErr && <p className="text-xs font-medium text-red-600">{submitErr}</p>}
             <button
               type="submit"
@@ -407,6 +504,35 @@ function ProfileHeader({
                     />
                   </div>
                 </div>
+
+                {/* Phase 21.1 — conditional email/birthday fields */}
+                {requireContactInfo && (
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">
+                      Email *
+                    </label>
+                    <input
+                      type="email"
+                      value={editEmail}
+                      onChange={e => setEditEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900"
+                    />
+                  </div>
+                )}
+                {requireBirthday && (
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">
+                      Birthday *
+                    </label>
+                    <input
+                      type="date"
+                      value={editBirthday}
+                      onChange={e => setEditBirthday(e.target.value)}
+                      className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900"
+                    />
+                  </div>
+                )}
 
                 {positionsDirty && (
                   <button
