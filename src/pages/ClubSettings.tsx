@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Info } from 'lucide-react'
+import { Info, Copy, Check, Link } from 'lucide-react'
 import { useClubSettings } from '../hooks/useClubSettings'
 import { useAuth } from '../contexts/AuthContext'
 import { getContrastColor, isValidHexColor } from '../lib/colorUtils'
@@ -14,6 +14,7 @@ export default function ClubSettings() {
   const [clubName, setClubName] = useState('')
   const [slug, setSlug] = useState('')
   const [originalSlug, setOriginalSlug] = useState<string | null>(null)
+  const [slugCopied, setSlugCopied] = useState(false)
   const [brandColor, setBrandColor] = useState('#0062F4')
   const [logoUrl, setLogoUrl] = useState('')
   const [logoValid, setLogoValid] = useState(false)
@@ -147,7 +148,7 @@ export default function ClubSettings() {
     if (!clubName.trim()) e.clubName = 'Club name is required'
     const trimmedSlug = slug.trim().toLowerCase()
     if (trimmedSlug && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(trimmedSlug)) {
-      e.slug = 'Use lowercase letters, numbers, and single hyphens (e.g. belsize-park)'
+      e.slug = 'Use lowercase letters, numbers, and single hyphens (e.g. team-name)'
     } else if (trimmedSlug && (trimmedSlug.length < 3 || trimmedSlug.length > 40)) {
       e.slug = 'Slug must be 3–40 characters'
     }
@@ -286,6 +287,22 @@ export default function ClubSettings() {
     }
   }
 
+  async function handleCopyHubLink() {
+    const url = `${window.location.origin}/hub/${slug.trim()}`
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch {
+      const el = document.createElement('textarea')
+      el.value = url
+      document.body.appendChild(el)
+      el.select()
+      document.execCommand('copy')
+      document.body.removeChild(el)
+    }
+    setSlugCopied(true)
+    setTimeout(() => setSlugCopied(false), 2000)
+  }
+
   const safeColor = isValidHexColor(brandColor) ? brandColor : '#0062F4'
   const textClass = getContrastColor(safeColor)
 
@@ -322,7 +339,7 @@ export default function ClubSettings() {
           {errors.clubName && <p className="text-xs font-medium text-red-600 mt-1">{errors.clubName}</p>}
         </div>
 
-        {/* Player Hub Slug (Phase 21.0) */}
+        {/* Player Hub Slug */}
         <div>
           <label className="text-sm font-medium text-gray-700 mb-1 block">Player Hub Link</label>
           <p className="text-xs text-gray-500 mb-2">
@@ -337,12 +354,21 @@ export default function ClubSettings() {
                 setSlug(e.target.value)
                 if (errors.slug) setErrors(prev => { const { slug: _, ...rest } = prev; return rest })
               }}
-              placeholder="belsize-park"
+              placeholder="team-name"
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
               className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-gray-900 lowercase"
             />
+            <button
+              type="button"
+              onClick={handleCopyHubLink}
+              disabled={!slug.trim()}
+              className="flex items-center gap-2 px-3 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
+            >
+              {slugCopied ? <Check size={14} className="text-green-600" /> : <Link size={14} />}
+              {slugCopied ? 'Copied!' : 'Copy Hub Link'}
+            </button>
           </div>
           {errors.slug && <p className="text-xs font-medium text-red-600 mt-1">{errors.slug}</p>}
           {originalSlug && slug.trim().toLowerCase() !== originalSlug && (
