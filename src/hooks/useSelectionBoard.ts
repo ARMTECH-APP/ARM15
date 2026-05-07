@@ -376,79 +376,75 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
     if (!activeWeekId) return
 
     const squadSize = clubSettings?.default_squad_size ?? 22
+    const existingSel = selections.find(s => s.player_order?.includes(playerId))
+    const existing = existingSel ? { teamId: existingSel.week_team_id, order: existingSel.player_order } : null
 
-    setSelections(prevSelections => {
-      const existingSel = prevSelections.find(s => s.player_order?.includes(playerId))
-      const existing = existingSel
-        ? { teamId: existingSel.week_team_id, order: existingSel.player_order }
-        : null
+    // ── Step 1: Remove player from any existing team ──────────────────────
+    let newSelections = selections.map(s => {
+      if (existing && s.week_team_id === existing.teamId) {
+        return { ...s, player_order: s.player_order.filter(id => id !== playerId) }
+      }
+      return s
+    })
 
-      let newSelections = prevSelections.map(s => {
-        if (existing && s.week_team_id === existing.teamId) {
-          return { ...s, player_order: s.player_order.filter(id => id !== playerId) }
-        }
-        return s
-      })
+    const targetSel = newSelections.find(s => s.week_team_id === teamId)
+    if (!targetSel) {
+      newSelections = [
+        ...newSelections,
+        {
+          id:           `optimistic-${teamId}`,
+          week_id:      activeWeekId,
+          week_team_id: teamId,
+          player_order: [playerId],
+          captain_id:   null,
+          saved_at:     new Date().toISOString(),
+          created_at:   new Date().toISOString(),
+          updated_at:   new Date().toISOString(),
+        } as TeamSelection,
+      ]
+    } else {
+      const currentOrder = targetSel.player_order ?? []
+      const trimmed = trimTrailingNulls(currentOrder)
 
-      const targetSel = newSelections.find(s => s.week_team_id === teamId)
-      if (!targetSel) {
-        newSelections = [
-          ...newSelections,
-          {
-            id:           `optimistic-${teamId}`,
-            week_id:      activeWeekId,
-            week_team_id: teamId,
-            player_order: [playerId],
-            captain_id:   null,
-            saved_at:     new Date().toISOString(),
-            created_at:   new Date().toISOString(),
-            updated_at:   new Date().toISOString(),
-          } as TeamSelection,
-        ]
+      if (trimmed.length < squadSize) {
+        newSelections = newSelections.map(s =>
+          s.week_team_id === teamId ? { ...s, player_order: [...trimmed, playerId] } : s
+        )
       } else {
-        const currentOrder = targetSel.player_order ?? []
-        const trimmed = trimTrailingNulls(currentOrder)
-
-        if (trimmed.length < squadSize) {
+        const gapIndex = currentOrder.slice(0, squadSize).indexOf(null)
+        if (gapIndex !== -1) {
+          const newOrder = [...currentOrder]
+          newOrder[gapIndex] = playerId
           newSelections = newSelections.map(s =>
-            s.week_team_id === teamId ? { ...s, player_order: [...trimmed, playerId] } : s
+            s.week_team_id === teamId ? { ...s, player_order: newOrder } : s
           )
         } else {
-          const gapIndex = currentOrder.slice(0, squadSize).indexOf(null)
-          if (gapIndex !== -1) {
-            const newOrder = [...currentOrder]
-            newOrder[gapIndex] = playerId
-            newSelections = newSelections.map(s =>
-              s.week_team_id === teamId ? { ...s, player_order: newOrder } : s
-            )
-          } else {
-            flashToast('Team is full (maximum squad size reached)')
-            return prevSelections
-          }
+          flashToast('Team is full (maximum squad size reached)')
+          return
         }
       }
+    }
 
-      setTimeout(async () => {
-        try {
-          if (existing) {
-            const updatedOrder = existing.order.filter(id => id !== playerId)
-            await upsertSelection(existing.teamId, { player_order: updatedOrder })
-          }
-          const currentOrder = newSelections.find(s => s.week_team_id === teamId)?.player_order ?? [playerId]
-          await upsertSelection(teamId, { player_order: currentOrder })
-          flashSaved()
-        } catch (err) {
-          console.error('assignPlayer error:', err)
-          setSelections(prevSelections)
-          flashError()
-          setError('Save failed')
-        }
-      }, 0)
+    // ── Step 2: Update UI instantly ───────────────────────────────────────
+    setSelections(newSelections)
 
-      return newSelections
-    })
+    // ── Step 3: Fire API calls outside the state updater ─────────────────
+    try {
+      if (existing) {
+        const updatedOrder = existing.order.filter(id => id !== playerId)
+        await upsertSelection(existing.teamId, { player_order: updatedOrder })
+      }
+      const currentOrder = newSelections.find(s => s.week_team_id === teamId)?.player_order ?? [playerId]
+      await upsertSelection(teamId, { player_order: currentOrder })
+      flashSaved()
+    } catch (err) {
+      console.error('assignPlayer error:', err)
+      setSelections(selections)
+      flashError()
+      setError('Save failed')
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWeekId, clubSettings])
+  }, [activeWeekId, selections, clubSettings])
 
   // ── Mutation: removePlayer ────────────────────────────────────────────────
 
