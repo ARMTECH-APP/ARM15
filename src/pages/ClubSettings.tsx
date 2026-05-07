@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Info, Copy, Check, Link } from 'lucide-react'
+import { Info, Check, Link } from 'lucide-react'
 import { useClubSettings } from '../hooks/useClubSettings'
 import { useAuth } from '../contexts/AuthContext'
 import { getContrastColor, isValidHexColor } from '../lib/colorUtils'
