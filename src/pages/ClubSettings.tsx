@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { Info } from 'lucide-react'
+import { Info, Copy, Check, Link } from 'lucide-react'
 import { useClubSettings } from '../hooks/useClubSettings'
 import { useAuth } from '../contexts/AuthContext'
 import { getContrastColor, isValidHexColor } from '../lib/colorUtils'
@@ -12,6 +12,9 @@ export default function ClubSettings() {
   const { activeClubId } = useAuth()
 
   const [clubName, setClubName] = useState('')
+  const [slug, setSlug] = useState('')
+  const [originalSlug, setOriginalSlug] = useState<string | null>(null)
+  const [slugCopied, setSlugCopied] = useState(false)
   const [brandColor, setBrandColor] = useState('#0062F4')
   const [logoUrl, setLogoUrl] = useState('')
   const [logoValid, setLogoValid] = useState(false)
@@ -36,6 +39,24 @@ export default function ClubSettings() {
     phase: 'confirm' | 'processing' | 'error'
     errorMsg?: string
   } | null>(null)
+
+  // Phase 21.0 — fetch slug directly from clubs table
+  useEffect(() => {
+    if (!activeClubId) return
+    let cancelled = false
+    supabase
+      .from('clubs')
+      .select('slug')
+      .eq('id', activeClubId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (cancelled || !data) return
+        const s = (data.slug as string | null) ?? ''
+        setSlug(s)
+        setOriginalSlug(s || null)
+      })
+    return () => { cancelled = true }
+  }, [activeClubId])
 
   // Sync from loaded settings
   useEffect(() => {
@@ -125,6 +146,12 @@ export default function ClubSettings() {
   function validate(): boolean {
     const e: Record<string, string> = {}
     if (!clubName.trim()) e.clubName = 'Club name is required'
+    const trimmedSlug = slug.trim().toLowerCase()
+    if (trimmedSlug && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(trimmedSlug)) {
+      e.slug = 'Use lowercase letters, numbers, and single hyphens (e.g. team-name)'
+    } else if (trimmedSlug && (trimmedSlug.length < 3 || trimmedSlug.length > 40)) {
+      e.slug = 'Slug must be 3–40 characters'
+    }
     if (brandColor && !isValidHexColor(brandColor)) e.brandColor = 'Invalid hex color (e.g. #0062F4)'
     const trimmedTypes = playerTypes.map(t => t.trim())
     if (trimmedTypes.some(t => !t)) e.playerTypes = 'Player type names cannot be empty'
@@ -219,6 +246,23 @@ export default function ClubSettings() {
     const trimmedTeams = defaultTeams.map(t => t.trim()).filter(Boolean)
     const trimmedDays = trainingDays.map(d => ({ id: d.id, label: d.label.trim() })).filter(d => d.label)
 
+    // Phase 21.0 — persist slug to clubs table directly
+    const trimmedSlug = slug.trim().toLowerCase()
+    if (trimmedSlug !== (originalSlug ?? '')) {
+      const { error: slugErr } = await supabase
+        .from('clubs')
+        .update({ slug: trimmedSlug || null })
+        .eq('id', activeClubId!)
+      if (slugErr) {
+        setSaving(false)
+        setErrors({ slug: slugErr.code === '23505'
+          ? 'This slug is already taken. Try another.'
+          : slugErr.message })
+        return
+      }
+      setOriginalSlug(trimmedSlug || null)
+    }
+
     const { error } = await updateClubSettings({
       club_name: clubName.trim(),
       primary_color: brandColor || '#0062F4',
@@ -241,6 +285,22 @@ export default function ClubSettings() {
       loadedPlayerTypesRef.current = playerTypes.map(t => t.trim()).filter(Boolean)
       setTimeout(() => setSaveSuccess(false), 3000)
     }
+  }
+
+  async function handleCopyHubLink() {
+    const url = `${window.location.origin}/hub/${slug.trim()}`
+    try {
+      await navigator.clipboard.writeText(url)
+    } catch {
+      const el = document.createElement('textarea')
+      el.value = url
+      document.body.appendChild(el)
+      el.select()
+      document.execCommand('copy')
+      document.body.removeChild(el)
+    }
+    setSlugCopied(true)
+    setTimeout(() => setSlugCopied(false), 2000)
   }
 
   const safeColor = isValidHexColor(brandColor) ? brandColor : '#0062F4'
@@ -277,6 +337,52 @@ export default function ClubSettings() {
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-900"
           />
           {errors.clubName && <p className="text-xs font-medium text-red-600 mt-1">{errors.clubName}</p>}
+        </div>
+
+        {/* Player Hub Slug */}
+        <div>
+          <label className="text-sm font-medium text-gray-700 mb-1 block">Player Hub Link</label>
+          <p className="text-xs text-gray-500 mb-2">
+            Public URL where players manage availability. Leave blank to disable.
+          </p>
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-gray-500 select-none">/hub/</span>
+            <input
+              type="text"
+              value={slug}
+              onChange={e => {
+                setSlug(e.target.value)
+                if (errors.slug) setErrors(prev => { const { slug: _, ...rest } = prev; return rest })
+              }}
+              placeholder="team-name"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-gray-900 lowercase"
+            />
+            <button
+              type="button"
+              onClick={handleCopyHubLink}
+              disabled={!slug.trim()}
+              className="flex items-center gap-2 px-3 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
+            >
+              {slugCopied ? <Check size={14} className="text-green-600" /> : <Link size={14} />}
+              {slugCopied ? 'Copied!' : 'Copy Hub Link'}
+            </button>
+          </div>
+          {errors.slug && <p className="text-xs font-medium text-red-600 mt-1">{errors.slug}</p>}
+          {originalSlug && slug.trim().toLowerCase() !== originalSlug && (
+            <div className="mt-2 px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg">
+              <p className="text-xs font-medium text-amber-800">
+                ⚠️ Changing this will break any existing links shared as <span className="font-mono">/hub/{originalSlug}</span>
+              </p>
+            </div>
+          )}
+          {originalSlug && slug.trim().toLowerCase() === originalSlug && (
+            <p className="text-xs text-gray-500 mt-2">
+              Live at <span className="font-mono text-brand-primary">{typeof window !== 'undefined' ? window.location.origin : ''}/hub/{originalSlug}</span>
+            </p>
+          )}
         </div>
 
         {/* Brand Color */}
