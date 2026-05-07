@@ -23,6 +23,7 @@ import ClubSettings from './pages/ClubSettings'
 import Grid from './pages/Grid'
 import Attendance from './pages/Attendance'
 import AvailabilityForm from './pages/AvailabilityForm'
+import PlayerHub from './pages/PlayerHub'
 import { useClubSettings } from './hooks/useClubSettings'
 
 function BrandInjector() {
@@ -107,6 +108,7 @@ export default function App() {
             {/* Public — no layout */}
             <Route path="/login" element={<Login />} />
             <Route path="/availability/:token" element={<AvailabilityForm />} />
+            <Route path="/hub/:slug" element={<PlayerHub />} />
 
             {/* Protected — ProtectedShell selects layout based on role */}
             <Route
