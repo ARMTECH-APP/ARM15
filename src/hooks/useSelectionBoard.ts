@@ -337,17 +337,6 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
     return arr.slice(0, len)
   }
 
-  // ── Helper: find which team a player is on ────────────────────────────────
-
-  function findPlayerTeam(playerId: string): { teamId: string; order: (string | null)[] } | null {
-    for (const sel of selections) {
-      if (sel.player_order?.includes(playerId)) {
-        return { teamId: sel.week_team_id, order: sel.player_order }
-      }
-    }
-    return null
-  }
-
   // ── Save feedback helpers ─────────────────────────────────────────────────
 
   function flashSaved() {
@@ -387,8 +376,8 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
     if (!activeWeekId) return
 
     const squadSize = clubSettings?.default_squad_size ?? 22
-    const prevSelections = [...selections]
-    const existing = findPlayerTeam(playerId)
+    const existingSel = selections.find(s => s.player_order?.includes(playerId))
+    const existing = existingSel ? { teamId: existingSel.week_team_id, order: existingSel.player_order } : null
 
     // ── Step 1: Remove player from any existing team ──────────────────────
     let newSelections = selections.map(s => {
@@ -400,52 +389,46 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
 
     const targetSel = newSelections.find(s => s.week_team_id === teamId)
     if (!targetSel) {
-      // No selection exists yet — create one with just this player
       newSelections = [
         ...newSelections,
         {
-          id:            `optimistic-${teamId}`,
-          week_id:       activeWeekId,
-          week_team_id:  teamId,
-          player_order:  [playerId],
-          captain_id:    null,
-          saved_at:      new Date().toISOString(),
-          created_at:    new Date().toISOString(),
-          updated_at:    new Date().toISOString(),
+          id:           `optimistic-${teamId}`,
+          week_id:      activeWeekId,
+          week_team_id: teamId,
+          player_order: [playerId],
+          captain_id:   null,
+          saved_at:     new Date().toISOString(),
+          created_at:   new Date().toISOString(),
+          updated_at:   new Date().toISOString(),
         } as TeamSelection,
       ]
     } else {
       const currentOrder = targetSel.player_order ?? []
       const trimmed = trimTrailingNulls(currentOrder)
 
-      // ── Capacity Check 1: Append if room ──────────────────────────────
       if (trimmed.length < squadSize) {
         newSelections = newSelections.map(s =>
-          s.week_team_id === teamId
-            ? { ...s, player_order: [...trimmed, playerId] }
-            : s
+          s.week_team_id === teamId ? { ...s, player_order: [...trimmed, playerId] } : s
         )
       } else {
-        // ── Capacity Check 2: Backfill null gaps ────────────────────────
         const gapIndex = currentOrder.slice(0, squadSize).indexOf(null)
         if (gapIndex !== -1) {
           const newOrder = [...currentOrder]
           newOrder[gapIndex] = playerId
           newSelections = newSelections.map(s =>
-            s.week_team_id === teamId
-              ? { ...s, player_order: newOrder }
-              : s
+            s.week_team_id === teamId ? { ...s, player_order: newOrder } : s
           )
         } else {
-          // ── Capacity Check 3: Team is completely full ─────────────────
           flashToast('Team is full (maximum squad size reached)')
           return
         }
       }
     }
 
+    // ── Step 2: Update UI instantly ───────────────────────────────────────
     setSelections(newSelections)
 
+    // ── Step 3: Fire API calls outside the state updater ─────────────────
     try {
       if (existing) {
         const updatedOrder = existing.order.filter(id => id !== playerId)
@@ -456,12 +439,12 @@ export function useSelectionBoard(initialWeekId: string | null): UseSelectionBoa
       flashSaved()
     } catch (err) {
       console.error('assignPlayer error:', err)
-      setSelections(prevSelections)
+      setSelections(selections)
       flashError()
       setError('Save failed')
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeWeekId, selections, allPlayers, clubSettings])
+  }, [activeWeekId, selections, clubSettings])
 
   // ── Mutation: removePlayer ────────────────────────────────────────────────
 

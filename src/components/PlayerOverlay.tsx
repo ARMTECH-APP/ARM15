@@ -6,7 +6,20 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
-import type { Player, AvailabilityResponse } from '../lib/supabase'
+import type { Player, AvailabilityResponse, Availability } from '../lib/supabase'
+
+const STATUS_STYLE_DARK: Record<string, { bg: string; color: string }> = {
+  Available:   { bg: 'rgba(34,197,94,0.15)',  color: '#22c55e' },
+  TBC:         { bg: 'rgba(245,158,11,0.15)', color: '#f59e0b' },
+  Unavailable: { bg: 'rgba(239,68,68,0.15)',  color: '#ef4444' },
+}
+
+interface WeekAvailability {
+  week: { id: string; label: string; start_date: string }
+  availability: Availability | null
+  overridden_by_email: string | null
+  updated_at: string | null
+}
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -18,6 +31,7 @@ interface PlayerOverlayProps {
   lastTeam: string | null    // CP7-B: from playerHistory RPC
   lastPlayed: string | null  // CP7-B: formatted "d MMM" or null
   weekLabel: string | null   // BUG-FIX-B: current week label for Availability Note heading
+  weekNote?: string          // note from grid cell click (overrides availabilityResponse note)
   onSetCaptain: (isCaptain: boolean) => void
   onClose: () => void
 }
@@ -65,7 +79,7 @@ function CaptainToggle({ on, onToggle }: { on: boolean; onToggle: () => void }) 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function PlayerOverlay({
-  player, slot, isCaptain, availabilityResponse, lastTeam, lastPlayed, weekLabel, onSetCaptain, onClose,
+  player, slot, isCaptain, availabilityResponse, lastTeam, lastPlayed, weekLabel, weekNote, onSetCaptain, onClose,
 }: PlayerOverlayProps) {
   const { activeClubId } = useAuth()
   const [captainState, setCaptainState] = useState(isCaptain)
@@ -77,6 +91,10 @@ export default function PlayerOverlay({
   const [trainingAttended, setTrainingAttended] = useState<number | null>(null)
   const [trainingTotal, setTrainingTotal] = useState<number | null>(null)
   const [totalCaps, setTotalCaps] = useState<number | null>(null)
+
+  // Upcoming availability
+  const [upcomingAvailability, setUpcomingAvailability] = useState<WeekAvailability[]>([])
+  const [upcomingLoading, setUpcomingLoading] = useState(false)
 
   // Lock body scroll while overlay is open
   useEffect(() => {
@@ -142,9 +160,88 @@ export default function PlayerOverlay({
     let cancelled = false
     setTotalCaps(null)
     supabase.rpc('calculate_player_caps', { p_player_id: player.id })
-      .then(({ data }) => { if (!cancelled && data !== null) setTotalCaps(data) })
+      .then(
+        ({ data }) => { if (!cancelled && data !== null) setTotalCaps(data) },
+        (err: unknown) => console.error('Failed to fetch caps:', err)
+      )
     return () => { cancelled = true }
   }, [player.id])
+
+  useEffect(() => {
+    let cancelled = false
+    setUpcomingLoading(true)
+    setUpcomingAvailability([])
+
+    async function fetchUpcoming() {
+      const clubId = player.club_id ?? activeClubId
+      if (!clubId) { setUpcomingLoading(false); return }
+      const today = new Date().toISOString().split('T')[0]
+
+      const [weeksRes, responsesRes] = await Promise.all([
+        supabase
+          .from('weeks')
+          .select('id, label, start_date')
+          .eq('club_id', clubId)
+          .eq('status', 'Open')
+          .gte('end_date', today)
+          .order('start_date', { ascending: true }),
+        supabase
+          .from('availability_responses')
+          .select('week_id, availability, overridden_by_email, updated_at')
+          .eq('player_id', player.id),
+      ])
+
+      if (cancelled) return
+
+      const weeks = (weeksRes.data ?? []) as { id: string; label: string; start_date: string }[]
+      const resps = (responsesRes.data ?? []) as {
+        week_id: string
+        availability: Availability
+        overridden_by_email: string | null
+        updated_at: string | null
+      }[]
+      const respMap = Object.fromEntries(resps.map(r => [r.week_id, r]))
+
+      setUpcomingAvailability(weeks.map(w => ({
+        week: w,
+        availability: respMap[w.id]?.availability ?? null,
+        overridden_by_email: respMap[w.id]?.overridden_by_email ?? null,
+        updated_at: respMap[w.id]?.updated_at ?? null,
+      })))
+      setUpcomingLoading(false)
+    }
+
+    fetchUpcoming()
+    return () => { cancelled = true }
+  }, [player.id, player.club_id, activeClubId])
+
+  async function overrideAvailability(weekId: string, newAvailability: Availability) {
+    const { data: { session } } = await supabase.auth.getSession()
+    const user = session?.user ?? null
+    const now = new Date().toISOString()
+    const clubId = player.club_id ?? activeClubId ?? ''
+
+    setUpcomingAvailability(prev => prev.map(wa =>
+      wa.week.id === weekId
+        ? { ...wa, availability: newAvailability, overridden_by_email: user?.email ?? null, updated_at: now }
+        : wa
+    ))
+
+    await supabase
+      .from('availability_responses')
+      .upsert(
+        {
+          player_id: player.id,
+          week_id: weekId,
+          club_id: clubId,
+          availability: newAvailability,
+          overridden_by: user?.id ?? null,
+          overridden_by_email: user?.email ?? null,
+          updated_at: now,
+        },
+        { onConflict: 'player_id,week_id' }
+      )
+  }
 
   // Debounced save for coach notes
   const saveNotes = useCallback(async (value: string) => {
@@ -199,6 +296,11 @@ export default function PlayerOverlay({
 
   // Selection note (availability_note from player's submission)
   const selectionNote = availabilityResponse?.availability_note ?? null
+  const displayNote = (weekNote && weekNote.trim().length > 0)
+    ? weekNote.trim()
+    : (selectionNote && selectionNote.trim().length > 0)
+    ? selectionNote
+    : null
 
   return (
     <>
@@ -227,7 +329,9 @@ export default function PlayerOverlay({
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', padding: '16px 16px 12px' }}>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: '#fff' }}>{player.name}</div>
+            <div style={{ fontSize: 18, fontWeight: 700, color: '#fff' }}>
+              {player.name}
+            </div>
             <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.38)', marginTop: 2 }}>
               {primaryPos ?? 'Unspecified'}{slot ? ` · Slot ${slot}` : ''}
             </div>
@@ -320,17 +424,80 @@ export default function PlayerOverlay({
             />
           </div>
 
-          {/* Section 5 — Availability Note (amber callout, conditional, read-only) */}
-          {selectionNote && selectionNote.trim().length > 0 && (
-            <div style={{ background: '#FEF9C3', borderRadius: 10, borderLeft: '3px solid #EAB308', padding: '10px 12px' }}>
-              <div style={{ fontSize: 11, fontWeight: 600, color: '#92400E', marginBottom: 4 }}>
-                Availability Note{weekLabel ? ` — Week of ${weekLabel}` : ''}
-              </div>
-              <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5 }}>
-                {selectionNote}
-              </div>
+          {/* Section 5 — Upcoming Availability overrides */}
+          <div>
+            <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'rgba(255,255,255,0.3)', letterSpacing: '0.06em', marginBottom: 8, fontWeight: 600 }}>
+              Upcoming Availability
             </div>
-          )}
+            {displayNote && (
+              <div style={{ background: '#FEF9C3', borderRadius: 10, borderLeft: '3px solid #EAB308', padding: '10px 12px', marginBottom: 12 }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: '#92400E', marginBottom: 4, fontStyle: 'italic' }}>
+                  Selection Note{weekLabel ? ` — ${weekLabel}` : ''}
+                </div>
+                <div style={{ fontSize: 13, color: '#78350F', lineHeight: 1.5, fontStyle: 'italic' }}>
+                  {displayNote}
+                </div>
+              </div>
+            )}
+            {upcomingLoading ? (
+              <div style={{ color: 'rgba(255,255,255,0.3)', fontSize: 13 }}>Loading…</div>
+            ) : upcomingAvailability.length === 0 ? (
+              <div style={{ color: 'rgba(255,255,255,0.3)', fontSize: 13 }}>No open weeks</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {upcomingAvailability.map(({ week, availability, overridden_by_email }) => {
+                  const s = availability ? STATUS_STYLE_DARK[availability] : null
+                  const auditText = overridden_by_email
+                    ? `Updated by ${overridden_by_email}`
+                    : availability ? 'Submitted by Player' : null
+
+                  return (
+                    <div key={week.id} style={{ background: '#1a1a1a', borderRadius: 10, padding: '10px 12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 600, color: '#fff' }}>{week.label}</div>
+                          {auditText && (
+                            <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.3)', marginTop: 2 }}>{auditText}</div>
+                          )}
+                        </div>
+                        {s && (
+                          <span style={{
+                            padding: '2px 8px', borderRadius: 5,
+                            background: s.bg, color: s.color,
+                            fontSize: 11, fontWeight: 600,
+                          }}>
+                            {availability}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {(['Available', 'TBC', 'Unavailable'] as const).map(status => {
+                          const btn = STATUS_STYLE_DARK[status]
+                          const isActive = availability === status
+                          return (
+                            <button
+                              key={status}
+                              onClick={() => overrideAvailability(week.id, status)}
+                              style={{
+                                flex: 1, padding: '6px 2px',
+                                borderRadius: 8,
+                                border: isActive ? 'none' : '1px solid #2a2a2a',
+                                background: isActive ? btn.bg : '#111',
+                                color: isActive ? btn.color : 'rgba(255,255,255,0.5)',
+                                fontSize: 11, fontWeight: 600, cursor: 'pointer',
+                              }}
+                            >
+                              {status}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
 
         </div>
       </div>

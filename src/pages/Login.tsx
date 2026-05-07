@@ -1,4 +1,4 @@
-import { useState, FormEvent } from 'react'
+import { useState, useEffect, FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useClubSettings } from '../hooks/useClubSettings'
@@ -12,11 +12,13 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
 
-  // Already logged in
-  if (session) {
-    navigate('/', { replace: true })
-    return null
-  }
+  useEffect(() => {
+    if (session) {
+      navigate('/', { replace: true })
+    }
+  }, [session, navigate])
+
+  if (session) return null
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()

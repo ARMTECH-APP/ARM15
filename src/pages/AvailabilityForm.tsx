@@ -227,10 +227,10 @@ export default function AvailabilityForm() {
         playerId = newPlayer.id
       }
 
-      // 2c. Update existing player profile with collected contact/birthday/phone data
-      // NOTE: club_id derived from the token-fetched week, not auth (public form)
+      // 2c+d. Single update: contact/birthday/phone + position sync merged into one DB call
       if (!isNewPlayer) {
         const profileUpdate: Record<string, unknown> = {}
+
         if (requireContactInfo && form.email) profileUpdate.email = form.email
         if (requireBirthday && form.birthday) {
           const defaultBirthday = '2000-01-01'
@@ -240,6 +240,12 @@ export default function AvailabilityForm() {
           }
         }
         if (normPhone) profileUpdate.phone = normPhone
+
+        if (isAvailable && (form.primaryPosition || form.secondaryPositions.length > 0)) {
+          if (form.primaryPosition) profileUpdate.primary_position = form.primaryPosition
+          if (form.secondaryPositions.length > 0) profileUpdate.secondary_positions = form.secondaryPositions
+        }
+
         if (Object.keys(profileUpdate).length > 0) {
           await supabase
             .from('players')
@@ -247,18 +253,6 @@ export default function AvailabilityForm() {
             .eq('id', playerId)
             .eq('club_id', week.club_id)
         }
-      }
-
-      // 2d. Position sync — only on Available submissions
-      if (isAvailable && (form.primaryPosition || form.secondaryPositions.length > 0)) {
-        const updatePayload: Record<string, unknown> = {}
-        if (form.primaryPosition) updatePayload.primary_position = form.primaryPosition
-        if (form.secondaryPositions.length > 0) updatePayload.secondary_positions = form.secondaryPositions
-        await supabase
-          .from('players')
-          .update({ ...updatePayload, club_id: week.club_id })
-          .eq('id', playerId)
-          .eq('club_id', week.club_id)
       }
 
       // 2e. Insert availability response

@@ -297,11 +297,10 @@ interface TeamResultCardProps {
   weekId: string
   team: WeekTeam
   players: Player[]
-  onScoreSave: (weekTeamId: string, sf: number | null, sa: number | null) => Promise<void>
-  onReportSave: (weekTeamId: string, report: string | null) => Promise<void>
+  onSaveMatchDetails: (weekTeamId: string, patch: Partial<Pick<WeekTeam, 'score_for' | 'score_against' | 'match_report'>>) => Promise<void>
 }
 
-function TeamResultCard({ weekId, team, players, onScoreSave, onReportSave }: TeamResultCardProps) {
+function TeamResultCard({ weekId, team, players, onSaveMatchDetails }: TeamResultCardProps) {
   const { loading: eventsLoading, saving, fetchMatchEvents, saveMatchEvents, saveAward, getTeamStats, getPlayerCounts, getAwardWinner } = useMatchEvents()
 
   const [scoreFor,     setScoreFor]     = useState<string>(team.score_for?.toString() ?? '')
@@ -329,8 +328,7 @@ function TeamResultCard({ weekId, team, players, onScoreSave, onReportSave }: Te
     setScoreSaving(true)
     const sf = scoreFor     !== '' ? parseInt(scoreFor,     10) : null
     const sa = scoreAgainst !== '' ? parseInt(scoreAgainst, 10) : null
-    await onScoreSave(team.id, sf, sa)
-    await onReportSave(team.id, report.trim() || null)
+    await onSaveMatchDetails(team.id, { score_for: sf, score_against: sa, match_report: report.trim() || null })
     setScoreSaving(false)
   }
 
@@ -479,7 +477,7 @@ const RUGBY_POSITIONS: Record<number, string> = {
 export default function ResultDetail() {
   const { weekId } = useParams<{ weekId: string }>()
   const navigate   = useNavigate()
-  const { weeks, updateMatchScore, updateMatchReport } = useWeeks()
+  const { weeks, updateMatchDetails } = useWeeks()
   const { clubSettings } = useClubSettings()
 
   const week = weeks.find(w => w.id === weekId)
@@ -493,38 +491,48 @@ export default function ResultDetail() {
     const activeTeams = week.week_teams.filter(t => t.is_active !== false)
 
     async function loadPlayers() {
-      const results = await Promise.all(
-        activeTeams.map(async team => {
-          // Get team_selections to find player order and captain
-          const { data: selData } = await supabase
-            .from('team_selections')
-            .select('player_order, captain_id')
-            .eq('week_id', week!.id)
-            .eq('week_team_id', team.id)
-            .single()
+      const teamIds = activeTeams.map(t => t.id)
 
-          if (!selData) return { teamId: team.id, players: [] as Player[], captainId: null }
+      const { data: selData } = await supabase
+        .from('team_selections')
+        .select('week_team_id, player_order, captain_id')
+        .eq('week_id', week!.id)
+        .in('week_team_id', teamIds)
 
-          const rawOrder = (selData?.player_order ?? []) as (string | null)[]
-          const playerIds = Array.isArray(rawOrder) ? rawOrder.filter((id): id is string => id !== null) : []
+      const allPlayerIds = new Set<string>()
+      const teamConfigs: Record<string, { order: string[]; captain: string | null }> = {}
 
-          if (playerIds.length === 0) return { teamId: team.id, players: [] as Player[], captainId: selData.captain_id ?? null }
+      activeTeams.forEach(t => { teamConfigs[t.id] = { order: [], captain: null } })
 
-          const { data: playerData } = await supabase
-            .from('players')
-            .select('*')
-            .in('id', playerIds)
+      selData?.forEach(sel => {
+        const rawOrder = (sel.player_order ?? []) as (string | null)[]
+        const pIds = Array.isArray(rawOrder) ? rawOrder.filter((id): id is string => id !== null) : []
+        pIds.forEach(id => allPlayerIds.add(id))
+        teamConfigs[sel.week_team_id] = { order: pIds, captain: sel.captain_id }
+      })
 
-          // Maintain squad order
-          const ordered = playerIds
-            .map(id => (playerData ?? []).find((p: Player) => p.id === id))
-            .filter((p): p is Player => !!p)
+      let playerData: Player[] = []
+      if (allPlayerIds.size > 0) {
+        const { data } = await supabase
+          .from('players')
+          .select('*')
+          .in('id', Array.from(allPlayerIds))
+        playerData = data ?? []
+      }
 
-          return { teamId: team.id, players: ordered, captainId: selData.captain_id ?? null }
-        })
-      )
-      setTeamPlayers(Object.fromEntries(results.map(r => [r.teamId, r.players])))
-      setTeamCaptains(Object.fromEntries(results.map(r => [r.teamId, r.captainId])))
+      const newTeamPlayers: Record<string, Player[]> = {}
+      const newTeamCaptains: Record<string, string | null> = {}
+
+      activeTeams.forEach(team => {
+        const config = teamConfigs[team.id]
+        newTeamPlayers[team.id] = config.order
+          .map(id => playerData.find(p => p.id === id))
+          .filter((p): p is Player => !!p)
+        newTeamCaptains[team.id] = config.captain
+      })
+
+      setTeamPlayers(newTeamPlayers)
+      setTeamCaptains(newTeamCaptains)
     }
 
     loadPlayers()
@@ -598,8 +606,7 @@ export default function ResultDetail() {
           weekId={week.id}
           team={team}
           players={teamPlayers[team.id] ?? []}
-          onScoreSave={updateMatchScore}
-          onReportSave={updateMatchReport}
+          onSaveMatchDetails={updateMatchDetails}
         />
       ))}
     </div>

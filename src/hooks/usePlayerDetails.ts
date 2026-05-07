@@ -12,7 +12,9 @@ export interface PlayerStats {
   yellowCards: number
   redCards: number
   dotd: number
-  mvpPoints: number // Sum of points column for mvp_3/mvp_2/mvp_1 events
+  mvpPoints: number
+  totalPoints: number | null
+  kickingPercentage: number | null
 }
 
 export interface PlayerCRMPatch {
@@ -27,7 +29,7 @@ export function usePlayerDetails() {
   const fetchPlayerStats = useCallback(async (playerId: string): Promise<PlayerStats> => {
     if (!activeClubId) {
       console.error('activeClubId is null - cannot fetch player stats')
-      return { tries: 0, conversions: 0, penalties: 0, dropGoals: 0, yellowCards: 0, redCards: 0, dotd: 0, mvpPoints: 0 }
+      return { tries: 0, conversions: 0, penalties: 0, dropGoals: 0, yellowCards: 0, redCards: 0, dotd: 0, mvpPoints: 0, totalPoints: null, kickingPercentage: null }
     }
     const { data, error } = await supabase
       .from('match_events')
@@ -40,22 +42,32 @@ export function usePlayerDetails() {
     const stats: PlayerStats = {
       tries: 0, conversions: 0, penalties: 0, dropGoals: 0,
       yellowCards: 0, redCards: 0, dotd: 0, mvpPoints: 0,
+      totalPoints: null, kickingPercentage: null,
     }
+
+    let kickMakes = 0
+    let kickTotal = 0
 
     for (const event of (data ?? [])) {
       switch (event.event_type) {
-        case 'try':         stats.tries++;                         break
-        case 'conversion':  stats.conversions++;                   break
-        case 'penalty':     stats.penalties++;                     break
-        case 'drop_goal':   stats.dropGoals++;                     break
-        case 'yellow_card': stats.yellowCards++;                   break
-        case 'red_card':    stats.redCards++;                      break
-        case 'dotd':        stats.dotd++;                          break
+        case 'try':              stats.tries++;                                  break
+        case 'conversion':       stats.conversions++; kickMakes++; kickTotal++;  break
+        case 'penalty':          stats.penalties++;   kickMakes++; kickTotal++;  break
+        case 'drop_goal':        stats.dropGoals++;                              break
+        case 'yellow_card':      stats.yellowCards++;                            break
+        case 'red_card':         stats.redCards++;                               break
+        case 'dotd':             stats.dotd++;                                   break
+        case 'Conversion Miss':  kickTotal++;                                    break
+        case 'Penalty Miss':     kickTotal++;                                    break
         case 'mvp_3':
         case 'mvp_2':
-        case 'mvp_1':       stats.mvpPoints += (event.points ?? 0); break
+        case 'mvp_1':            stats.mvpPoints += (event.points ?? 0);         break
       }
     }
+
+    const pts = (stats.tries * 5) + (stats.conversions * 2) + (stats.penalties * 3) + (stats.dropGoals * 3)
+    stats.totalPoints = pts > 0 ? pts : null
+    stats.kickingPercentage = kickTotal > 0 ? Math.round((kickMakes / kickTotal) * 100) : null
 
     return stats
   }, [activeClubId])
