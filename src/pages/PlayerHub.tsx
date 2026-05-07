@@ -1,7 +1,6 @@
 // src/pages/PlayerHub.tsx
-// Phase 21.0 — Player Availability Hub (Permanent Link)
-// Public route: /hub/:slug
-// Zero-login identity via localStorage + phone/name match within the club.
+// Phase 21.2 — Hub Onboarding & Duplicate Prevention Flow
+// State machine: login → looking → confirm → onboarding → hub
 
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { useParams } from 'react-router-dom'
@@ -18,8 +17,8 @@ const IDENTITY_KEY = 'arm_player_identity'
 
 interface StoredIdentity {
   name: string
-  phone: string
-  playerId?: string  // populated after first successful match
+  phone: string         // always normalised
+  playerId: string      // always set — identity without a DB record isn't valid
   email?: string
   birthday?: string
 }
@@ -31,7 +30,7 @@ function readIdentity(): StoredIdentity | null {
     const raw = localStorage.getItem(IDENTITY_KEY)
     if (!raw) return null
     const parsed = JSON.parse(raw)
-    if (typeof parsed?.name === 'string' && typeof parsed?.phone === 'string') return parsed
+    if (typeof parsed?.name === 'string' && typeof parsed?.playerId === 'string') return parsed
     return null
   } catch { return null }
 }
@@ -44,26 +43,25 @@ function clearIdentity() {
   try { localStorage.removeItem(IDENTITY_KEY) } catch { /* ignore */ }
 }
 
-// ── Hub data shape ────────────────────────────────────────────────────────────
+// ── Data shapes ───────────────────────────────────────────────────────────────
+
+interface ClubInfo {
+  id: string
+  name: string
+  playerTypes: string[]
+  requireContactInfo: boolean
+  requireBirthday: boolean
+}
 
 interface HubMatch {
   week: Week
-  team: WeekTeam | null  // first associated team for label/note context
+  team: WeekTeam | null
   response: AvailabilityResponse | null
 }
 
-interface HubState {
-  status: 'loading' | 'ready' | 'no-club' | 'error'
-  clubId: string | null
-  clubName: string
-  player: Player | null
-  matches: HubMatch[]
-  requireContactInfo: boolean
-  requireBirthday: boolean
-  errorMsg?: string
-}
+type AuthStep = 'login' | 'looking' | 'confirm' | 'onboarding' | 'hub'
 
-// ── Tiny UI primitives ────────────────────────────────────────────────────────
+// ── Tiny primitives ───────────────────────────────────────────────────────────
 
 function StatusPill({ status }: { status: Availability }) {
   const map: Record<Availability, { bg: string; fg: string; label: string }> = {
@@ -83,173 +81,231 @@ function StatusPill({ status }: { status: Availability }) {
 
 export default function PlayerHub() {
   const { slug } = useParams<{ slug: string }>()
-  const [state, setState] = useState<HubState>({
-    status: 'loading', clubId: null, clubName: '', player: null, matches: [],
-    requireContactInfo: false, requireBirthday: false,
-  })
+
+  // Club resolution (runs immediately on mount)
+  const [clubStatus, setClubStatus] = useState<'loading' | 'ready' | 'no-club' | 'error'>('loading')
+  const [club, setClub] = useState<ClubInfo | null>(null)
+  const [clubErrorMsg, setClubErrorMsg] = useState('')
+
+  // Auth state machine
+  const [authStep, setAuthStep] = useState<AuthStep>(() =>
+    readIdentity() ? 'hub' : 'login'
+  )
+  const [loginError, setLoginError] = useState('')
+  const [pendingLogin, setPendingLogin] = useState<{ name: string; phone: string } | null>(null)
+
+  // Hub data (valid once authStep === 'hub')
   const [identity, setIdentity] = useState<StoredIdentity | null>(() => readIdentity())
+  const [player, setPlayer] = useState<Player | null>(null)
+  const [matches, setMatches] = useState<HubMatch[]>([])
   const [profileSaved, setProfileSaved] = useState(false)
 
-  // ── Resolve club + (optionally) match player ────────────────────────────────
-  const loadHub = useCallback(async () => {
-    if (!slug) return
-    setState(s => ({ ...s, status: 'loading' }))
+  // ── Step 1: Resolve slug → club (always, before any auth) ──────────────────
 
-    // 1. Resolve slug → club
-    const { data: club, error: clubErr } = await supabase
-      .from('clubs')
-      .select('id, name')
-      .eq('slug', slug)
-      .maybeSingle()
+  useEffect(() => {
+    if (!slug) { setClubStatus('no-club'); return }
 
-    if (clubErr) return setState(s => ({ ...s, status: 'error', errorMsg: clubErr.message }))
-    if (!club) return setState(s => ({ ...s, status: 'no-club' }))
+    async function resolveClub() {
+      const { data: clubRow, error: clubErr } = await supabase
+        .from('clubs')
+        .select('id, name')
+        .eq('slug', slug)
+        .maybeSingle()
 
-    const clubId = club.id as string
-    const clubName = club.name as string
+      if (clubErr) { setClubStatus('error'); setClubErrorMsg(clubErr.message); return }
+      if (!clubRow) { setClubStatus('no-club'); return }
 
-    // 1b. Fetch club_settings for data-collection flags (Phase 21.1)
-    const { data: settingsRow } = await supabase
-      .from('club_settings')
-      .select('require_contact_info, require_birthday')
-      .eq('club_id', clubId)
-      .limit(1)
-      .maybeSingle()
-    const requireContactInfo = (settingsRow?.require_contact_info as boolean | null) ?? false
-    const requireBirthday = (settingsRow?.require_birthday as boolean | null) ?? false
+      const { data: settingsRow } = await supabase
+        .from('club_settings')
+        .select('player_types, require_contact_info, require_birthday')
+        .eq('club_id', clubRow.id)
+        .limit(1)
+        .maybeSingle()
 
-    // 2. Match player if we have stored identity
-    let player: Player | null = null
-    if (identity?.phone && identity?.name) {
-      const normPhone = normalisePhone(identity.phone)
-      const { data: roster } = await supabase
-        .from('players')
-        .select('*')
-        .eq('club_id', clubId)
-      // Match in JS to support normalised phone + case-insensitive name
-      const matched = (roster as Player[] | null)?.find(p => {
-        if (p.phone && normalisePhone(p.phone) === normPhone) return true
-        if (p.name?.toLowerCase().trim() === identity.name.toLowerCase().trim()) return true
-        return false
-      }) ?? null
-      player = matched
-      if (matched) {
-        const next: StoredIdentity = { ...identity, playerId: matched.id }
-        // Hydrate email/birthday from player record if not already in localStorage
-        if (!next.email && matched.email) next.email = matched.email
-        if (!next.birthday && matched.date_of_birth && matched.date_of_birth !== PLACEHOLDER_DOB) {
-          next.birthday = matched.date_of_birth
-        }
-        if (JSON.stringify(next) !== JSON.stringify(identity)) {
-          writeIdentity(next)
-          setIdentity(next)
-        }
-      }
+      setClub({
+        id: clubRow.id as string,
+        name: clubRow.name as string,
+        playerTypes: (settingsRow?.player_types as string[] | null) ?? ['Open'],
+        requireContactInfo: (settingsRow?.require_contact_info as boolean | null) ?? false,
+        requireBirthday: (settingsRow?.require_birthday as boolean | null) ?? false,
+      })
+      setClubStatus('ready')
     }
 
-    // 3. If matched, fetch playable weeks (Open + ALL teams unscored) and prior responses
-    let matches: HubMatch[] = []
-    if (player) {
-      const [{ data: weeksRaw }, { data: teamsRaw }, { data: respRaw }] = await Promise.all([
+    resolveClub()
+  }, [slug])
+
+  // ── Step 2: Load hub data when authStep reaches 'hub' ──────────────────────
+
+  const loadHubData = useCallback(async (playerId: string, clubId: string) => {
+    const [{ data: playerRow }, { data: weeksRaw }, { data: teamsRaw }, { data: respRaw }] =
+      await Promise.all([
+        supabase.from('players').select('*').eq('id', playerId).maybeSingle(),
         supabase.from('weeks').select('*').eq('club_id', clubId).eq('status', 'Open'),
         supabase.from('week_teams').select('*'),
-        supabase.from('availability_responses').select('*').eq('player_id', player.id),
+        supabase.from('availability_responses').select('*').eq('player_id', playerId),
       ])
 
-      const weeks = (weeksRaw as Week[] | null) ?? []
-      const teams = (teamsRaw as WeekTeam[] | null) ?? []
-      const responses = (respRaw as AvailabilityResponse[] | null) ?? []
+    if (playerRow) setPlayer(playerRow as Player)
 
-      const teamsByWeek = new Map<string, WeekTeam[]>()
-      teams.forEach(t => {
-        const list = teamsByWeek.get(t.week_id) ?? []
-        list.push(t)
-        teamsByWeek.set(t.week_id, list)
-      })
+    const weeks  = (weeksRaw as Week[]               | null) ?? []
+    const teams  = (teamsRaw as WeekTeam[]            | null) ?? []
+    const resps  = (respRaw  as AvailabilityResponse[] | null) ?? []
 
-      // "Self-cleaning" filter — a week is hidden as soon as ANY team has a score.
-      const playableWeeks = weeks.filter(w => {
-        const wt = teamsByWeek.get(w.id) ?? []
-        if (wt.length === 0) return true  // no teams yet — still playable
-        return wt.every(t => t.score_for === null && t.score_against === null)
-      })
+    const teamsByWeek = new Map<string, WeekTeam[]>()
+    teams.forEach(t => {
+      const list = teamsByWeek.get(t.week_id) ?? []
+      list.push(t)
+      teamsByWeek.set(t.week_id, list)
+    })
 
-      const respByWeek = new Map(responses.map(r => [r.week_id, r]))
+    const playableWeeks = weeks.filter(w => {
+      const wt = teamsByWeek.get(w.id) ?? []
+      return wt.length === 0 || wt.every(t => t.score_for === null && t.score_against === null)
+    })
 
-      matches = playableWeeks
+    const respByWeek = new Map(resps.map(r => [r.week_id, r]))
+    setMatches(
+      playableWeeks
         .map(week => ({
           week,
           team: (teamsByWeek.get(week.id) ?? [])[0] ?? null,
           response: respByWeek.get(week.id) ?? null,
         }))
         .sort((a, b) => a.week.start_date.localeCompare(b.week.start_date))
+    )
+  }, [])
+
+  useEffect(() => {
+    if (authStep !== 'hub' || !club || !identity?.playerId) return
+    void loadHubData(identity.playerId, club.id)
+  }, [authStep, club, identity, loadHubData])
+
+  // ── Auth handlers ──────────────────────────────────────────────────────────
+
+  async function handleLoginSubmit(name: string, phone: string) {
+    if (!club) return
+    setLoginError('')
+    setAuthStep('looking')
+
+    const normPhone = normalisePhone(phone)
+    const { data: roster } = await supabase
+      .from('players')
+      .select('*')
+      .eq('club_id', club.id)
+
+    const matched = (roster as Player[] | null)?.find(p => {
+      if (p.phone && normalisePhone(p.phone) === normPhone) return true
+      if (p.name?.toLowerCase().trim() === name.toLowerCase().trim()) return true
+      return false
+    }) ?? null
+
+    if (matched) {
+      const next: StoredIdentity = {
+        name: matched.name,
+        phone: normPhone,
+        playerId: matched.id,
+        email: matched.email || undefined,
+        birthday: matched.date_of_birth !== PLACEHOLDER_DOB ? matched.date_of_birth : undefined,
+      }
+      writeIdentity(next)
+      setIdentity(next)
+      setAuthStep('hub')
+    } else {
+      setPendingLogin({ name: name.trim(), phone: normPhone })
+      setAuthStep('confirm')
+    }
+  }
+
+  function handleConfirmNo() {
+    setPendingLogin(null)
+    setLoginError("Details don't match. Please ensure you use the correct phone number.")
+    setAuthStep('login')
+  }
+
+  async function handleOnboardingSubmit(
+    email: string, birthday: string, primaryPosition: Position,
+  ): Promise<{ error: string | null }> {
+    if (!club || !pendingLogin) return { error: 'Missing club or login details' }
+
+    const defaultPlayerType = club.playerTypes[0] ?? 'Open'
+
+    const { data: newPlayer, error: insertErr } = await supabase
+      .from('players')
+      .insert({
+        name: pendingLogin.name,
+        phone: pendingLogin.phone,
+        email,
+        date_of_birth: birthday,
+        primary_position: primaryPosition,
+        secondary_positions: [],
+        player_type: defaultPlayerType,
+        status: 'Active',
+        subscription_paid: false,
+        club_id: club.id,
+      })
+      .select('id')
+      .single()
+
+    if (insertErr || !newPlayer) {
+      return { error: insertErr?.message ?? 'Could not create player record. Please try again.' }
     }
 
-    setState({ status: 'ready', clubId, clubName, player, matches, requireContactInfo, requireBirthday })
-  }, [slug, identity])
-
-  useEffect(() => { void loadHub() }, [loadHub])
-
-  // ── Handlers ────────────────────────────────────────────────────────────────
-
-  const handleOnboard = useCallback((name: string, phone: string, email?: string, birthday?: string) => {
     const next: StoredIdentity = {
-      name: name.trim(),
-      phone: phone.trim(),
-      ...(email ? { email: email.trim() } : {}),
-      ...(birthday ? { birthday } : {}),
+      name: pendingLogin.name,
+      phone: pendingLogin.phone,
+      playerId: newPlayer.id as string,
+      email,
+      birthday,
     }
     writeIdentity(next)
     setIdentity(next)
-  }, [])
+    setPendingLogin(null)
+    setAuthStep('hub')
+    return { error: null }
+  }
 
-  const handleEditIdentity = useCallback(() => {
+  // ── Hub handlers ───────────────────────────────────────────────────────────
+
+  function handleEditIdentity() {
     clearIdentity()
     setIdentity(null)
-    setState(s => ({ ...s, player: null, matches: [] }))
-  }, [])
+    setPlayer(null)
+    setMatches([])
+    setLoginError('')
+    setAuthStep('login')
+  }
 
   const handleResponseSubmit = useCallback(async (
     weekId: string, availability: Availability, note: string,
   ) => {
-    if (!state.player || !state.clubId) return { ok: false, error: 'No player' }
-    // Phase 21.1 — guard mandatory profile fields before accepting any submission
-    if (state.requireContactInfo && !identity?.email?.trim()) {
-      return { ok: false, error: 'Please add your email address to your profile before submitting.' }
-    }
-    if (state.requireBirthday && (!identity?.birthday || identity.birthday === PLACEHOLDER_DOB)) {
-      return { ok: false, error: 'Please add your birthday to your profile before submitting.' }
-    }
+    if (!player || !club) return { ok: false, error: 'No player' }
     const { error } = await supabase
       .from('availability_responses')
       .upsert({
         week_id: weekId,
-        player_id: state.player.id,
-        club_id: state.clubId,
+        player_id: player.id,
+        club_id: club.id,
         availability,
         availability_note: note.trim() || null,
       }, { onConflict: 'week_id,player_id' })
     if (error) return { ok: false, error: error.message }
-    await loadHub()
+    if (identity?.playerId) await loadHubData(identity.playerId, club.id)
     return { ok: true }
-  }, [state.player, state.clubId, loadHub])
+  }, [player, club, identity, loadHubData])
 
   const handleProfileSave = useCallback(async (
     primary: Position | '', secondary: Position[], email?: string, birthday?: string,
   ) => {
-    if (!state.player) return { ok: false, error: 'No player' }
+    if (!player) return { ok: false, error: 'No player' }
     const patch: Record<string, unknown> = {
       primary_position: primary || null,
       secondary_positions: secondary,
     }
     if (email) patch.email = email
     if (birthday && birthday !== PLACEHOLDER_DOB) patch.date_of_birth = birthday
-    const { error } = await supabase
-      .from('players')
-      .update(patch)
-      .eq('id', state.player.id)
+    const { error } = await supabase.from('players').update(patch).eq('id', player.id)
     if (error) return { ok: false, error: error.message }
-    // Persist to localStorage
     if (identity && (email || birthday)) {
       const next = { ...identity, ...(email ? { email } : {}), ...(birthday ? { birthday } : {}) }
       writeIdentity(next)
@@ -257,16 +313,13 @@ export default function PlayerHub() {
     }
     setProfileSaved(true)
     setTimeout(() => setProfileSaved(false), 2500)
-    setState(s => s.player ? {
-      ...s,
-      player: { ...s.player, primary_position: primary || null, secondary_positions: secondary } as Player,
-    } : s)
+    setPlayer(p => p ? { ...p, primary_position: primary || null, secondary_positions: secondary } as Player : p)
     return { ok: true }
-  }, [state.player, identity])
+  }, [player, identity])
 
-  // ── Render ──────────────────────────────────────────────────────────────────
+  // ── Render: club resolution ────────────────────────────────────────────────
 
-  if (state.status === 'loading') {
+  if (clubStatus === 'loading') {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <div className="w-8 h-8 border-4 border-gray-200 border-t-brand-accent rounded-full animate-spin" />
@@ -274,7 +327,7 @@ export default function PlayerHub() {
     )
   }
 
-  if (state.status === 'no-club') {
+  if (clubStatus === 'no-club') {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
         <div className="max-w-sm text-center">
@@ -288,49 +341,315 @@ export default function PlayerHub() {
     )
   }
 
-  if (state.status === 'error') {
+  if (clubStatus === 'error') {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
         <div className="max-w-sm text-center">
           <h1 className="text-xl font-bold text-gray-900 mb-2">Something went wrong</h1>
-          <p className="text-sm text-red-600">{state.errorMsg}</p>
+          <p className="text-sm text-red-600">{clubErrorMsg}</p>
         </div>
       </div>
     )
   }
 
-  // status === 'ready'
+  // ── Render: auth state machine ─────────────────────────────────────────────
+
+  if (authStep === 'login') {
+    return (
+      <LoginView
+        clubName={club!.name}
+        error={loginError}
+        onSubmit={handleLoginSubmit}
+      />
+    )
+  }
+
+  if (authStep === 'looking') {
+    return (
+      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center gap-3">
+        <div className="w-8 h-8 border-4 border-gray-200 border-t-brand-accent rounded-full animate-spin" />
+        <p className="text-sm text-gray-500">Looking up your record…</p>
+      </div>
+    )
+  }
+
+  if (authStep === 'confirm') {
+    return (
+      <ConfirmNewView
+        onConfirmYes={() => setAuthStep('onboarding')}
+        onConfirmNo={handleConfirmNo}
+      />
+    )
+  }
+
+  if (authStep === 'onboarding') {
+    return (
+      <OnboardingForm
+        clubName={club!.name}
+        pendingName={pendingLogin?.name ?? ''}
+        pendingPhone={pendingLogin?.phone ?? ''}
+        onSubmit={handleOnboardingSubmit}
+      />
+    )
+  }
+
+  // authStep === 'hub'
   return (
     <div className="min-h-screen bg-gray-50">
-      {/* Profile header (sticky) */}
       <ProfileHeader
-        clubName={state.clubName}
+        clubName={club!.name}
         identity={identity}
-        player={state.player}
+        player={player}
         profileSaved={profileSaved}
-        requireContactInfo={state.requireContactInfo}
-        requireBirthday={state.requireBirthday}
-        onOnboard={handleOnboard}
+        requireContactInfo={club!.requireContactInfo}
+        requireBirthday={club!.requireBirthday}
         onEdit={handleEditIdentity}
         onSave={handleProfileSave}
       />
-
       <main className="max-w-2xl mx-auto px-4 py-6 pb-20 space-y-8">
-        {!state.player && identity ? (
-          <NoMatchState onEdit={handleEditIdentity} />
-        ) : !state.player ? null : (
-          <MatchesView matches={state.matches} onSubmit={handleResponseSubmit} />
-        )}
+        {player
+          ? <MatchesView matches={matches} onSubmit={handleResponseSubmit} />
+          : (
+            <div className="bg-white rounded-xl border border-gray-200 p-6 text-center shadow-sm">
+              <div className="w-8 h-8 border-4 border-gray-200 border-t-brand-accent rounded-full animate-spin mx-auto" />
+            </div>
+          )
+        }
       </main>
     </div>
   )
 }
 
-// ── Profile header ────────────────────────────────────────────────────────────
+// ── Step 1: Login view ────────────────────────────────────────────────────────
+
+function LoginView({
+  clubName, error, onSubmit,
+}: {
+  clubName: string
+  error: string
+  onSubmit: (name: string, phone: string) => void
+}) {
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim() || !phone.trim()) return
+    onSubmit(name, phone)
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center px-4">
+      <div className="w-full max-w-sm">
+        <div className="text-center mb-8">
+          <h1 className="text-2xl font-bold text-gray-900">{clubName}</h1>
+          <p className="text-sm text-gray-500 mt-1">Player Hub</p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Full Name</label>
+            <input
+              value={name}
+              onChange={e => setName(e.target.value)}
+              placeholder="Your name"
+              autoComplete="name"
+              className="mt-1 w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 text-sm"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Phone Number</label>
+            <input
+              type="tel"
+              inputMode="tel"
+              value={phone}
+              onChange={e => setPhone(e.target.value)}
+              placeholder="e.g. 07700 900123"
+              autoComplete="tel"
+              className="mt-1 w-full px-3 py-2.5 border border-gray-300 rounded-lg text-gray-900 text-sm"
+            />
+          </div>
+
+          {error && (
+            <p className="text-xs font-medium text-red-600 bg-red-50 px-3 py-2 rounded-lg">{error}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={!name.trim() || !phone.trim()}
+            className="w-full py-3 bg-brand-primary text-white rounded-lg font-semibold text-sm disabled:opacity-50"
+          >
+            Continue
+          </button>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+// ── Step 3: Confirm new player ────────────────────────────────────────────────
+
+function ConfirmNewView({
+  onConfirmYes, onConfirmNo,
+}: {
+  onConfirmYes: () => void
+  onConfirmNo: () => void
+}) {
+  return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 text-center w-full max-w-sm">
+        <div className="w-16 h-16 bg-amber-50 rounded-full flex items-center justify-center mx-auto mb-4">
+          <span className="text-2xl">🤔</span>
+        </div>
+        <h2 className="text-lg font-bold text-gray-900 mb-2">We couldn't find your record</h2>
+        <p className="text-sm text-gray-600 mb-6">
+          We don't have a player matching those details. Are you a new player joining the club?
+        </p>
+        <div className="flex flex-col gap-3">
+          <button
+            onClick={onConfirmYes}
+            className="w-full py-3 bg-brand-primary text-white rounded-lg font-semibold text-sm"
+          >
+            Yes, I am a new player
+          </button>
+          <button
+            onClick={onConfirmNo}
+            className="w-full py-3 bg-gray-100 text-gray-700 rounded-lg font-semibold text-sm"
+          >
+            No, let me try again
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ── Step 3b: Onboarding form ──────────────────────────────────────────────────
+
+function OnboardingForm({
+  clubName, pendingName, pendingPhone, onSubmit,
+}: {
+  clubName: string
+  pendingName: string
+  pendingPhone: string
+  onSubmit: (email: string, birthday: string, position: Position) => Promise<{ error: string | null }>
+}) {
+  const [email, setEmail] = useState('')
+  const [birthday, setBirthday] = useState('')
+  const [primary, setPrimary] = useState<Position | ''>('')
+  const [errors, setErrors] = useState<{ email?: string; birthday?: string; primary?: string; submit?: string }>({})
+  const [submitting, setSubmitting] = useState(false)
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    const errs: typeof errors = {}
+    if (!email.trim()) errs.email = 'Email is required'
+    else if (!email.includes('@') || !email.includes('.')) errs.email = 'Enter a valid email address'
+    if (!birthday) errs.birthday = 'Birthday is required'
+    if (!primary) errs.primary = 'Primary position is required'
+    if (Object.keys(errs).length > 0) { setErrors(errs); return }
+
+    setSubmitting(true)
+    setErrors({})
+    const result = await onSubmit(email.trim(), birthday, primary as Position)
+    setSubmitting(false)
+    if (result.error) setErrors({ submit: result.error })
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center px-4 py-8">
+      <div className="w-full max-w-sm">
+        <div className="text-center mb-6">
+          <h1 className="text-xl font-bold text-gray-900">Join {clubName}</h1>
+          <p className="text-sm text-gray-500 mt-1">Complete your profile to get started</p>
+        </div>
+
+        <form onSubmit={handleSubmit} className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-4">
+          {/* Pre-filled, read-only */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Name</label>
+              <div className="mt-1 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-600 truncate">
+                {pendingName}
+              </div>
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Phone</label>
+              <div className="mt-1 px-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm text-gray-600 truncate">
+                {pendingPhone}
+              </div>
+            </div>
+          </div>
+
+          {/* Email — always required */}
+          <div>
+            <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+              Email Address <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="email"
+              value={email}
+              onChange={e => { setEmail(e.target.value); setErrors(v => ({ ...v, email: undefined })) }}
+              placeholder="you@example.com"
+              className={`mt-1 w-full px-3 py-2.5 border rounded-lg text-sm text-gray-900 ${errors.email ? 'border-red-400' : 'border-gray-300'}`}
+            />
+            {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email}</p>}
+          </div>
+
+          {/* Birthday — always required */}
+          <div>
+            <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+              Birthday <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="date"
+              value={birthday}
+              onChange={e => { setBirthday(e.target.value); setErrors(v => ({ ...v, birthday: undefined })) }}
+              className={`mt-1 w-full px-3 py-2.5 border rounded-lg text-sm text-gray-900 ${errors.birthday ? 'border-red-400' : 'border-gray-300'}`}
+            />
+            {errors.birthday && <p className="mt-1 text-xs text-red-600">{errors.birthday}</p>}
+          </div>
+
+          {/* Primary position — always required */}
+          <div>
+            <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+              Primary Position <span className="text-red-500">*</span>
+            </label>
+            <select
+              value={primary}
+              onChange={e => { setPrimary(e.target.value as Position | ''); setErrors(v => ({ ...v, primary: undefined })) }}
+              className={`mt-1 w-full px-3 py-2.5 border rounded-lg text-sm text-gray-900 bg-white ${errors.primary ? 'border-red-400' : 'border-gray-300'}`}
+            >
+              <option value="">Select position…</option>
+              {POSITIONS.filter(p => p !== 'Unspecified').map(p => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+            {errors.primary && <p className="mt-1 text-xs text-red-600">{errors.primary}</p>}
+          </div>
+
+          {errors.submit && (
+            <p className="text-xs font-medium text-red-600 bg-red-50 px-3 py-2 rounded-lg">{errors.submit}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={submitting}
+            className="w-full py-3 bg-brand-primary text-white rounded-lg font-bold text-sm mt-4 disabled:opacity-50"
+          >
+            {submitting ? 'Joining…' : `Join ${clubName}`}
+          </button>
+        </form>
+      </div>
+    </div>
+  )
+}
+
+// ── Hub: Profile header (sticky, authenticated state only) ────────────────────
 
 function ProfileHeader({
   clubName, identity, player, profileSaved, requireContactInfo, requireBirthday,
-  onOnboard, onEdit, onSave,
+  onEdit, onSave,
 }: {
   clubName: string
   identity: StoredIdentity | null
@@ -338,16 +657,9 @@ function ProfileHeader({
   profileSaved: boolean
   requireContactInfo: boolean
   requireBirthday: boolean
-  onOnboard: (name: string, phone: string, email?: string, birthday?: string) => void
   onEdit: () => void
   onSave: (primary: Position | '', secondary: Position[], email?: string, birthday?: string) => Promise<{ ok: boolean; error?: string }>
 }) {
-  const [name, setName] = useState('')
-  const [phone, setPhone] = useState('')
-  const [email, setEmail] = useState('')
-  const [birthday, setBirthday] = useState('')
-  const [submitErr, setSubmitErr] = useState('')
-
   const [primary, setPrimary] = useState<Position | ''>(player?.primary_position ?? '')
   const [secondary, setSecondary] = useState<Position[]>(player?.secondary_positions ?? [])
   const [editEmail, setEditEmail] = useState(identity?.email ?? '')
@@ -368,197 +680,115 @@ function ProfileHeader({
     )
   }, [identity])
 
-  const isOnboarding = !identity
-
-  function handleOnboardSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    setSubmitErr('')
-    if (!name.trim() || !phone.trim()) {
-      setSubmitErr('Name and phone are both required')
-      return
-    }
-    if (requireContactInfo && !email.trim()) {
-      setSubmitErr('Email address is required')
-      return
-    }
-    if (requireContactInfo && email.trim() && !(email.includes('@') && email.includes('.'))) {
-      setSubmitErr('Enter a valid email address')
-      return
-    }
-    if (requireBirthday && !birthday) {
-      setSubmitErr('Birthday is required')
-      return
-    }
-    onOnboard(name, phone, email || undefined, birthday || undefined)
-  }
-
-  async function handleSavePositions() {
+  async function handleSave() {
     setSavingProfile(true)
     await onSave(primary, secondary, editEmail || undefined, editBirthday || undefined)
     setSavingProfile(false)
   }
 
-  const positionsDirty = useMemo(() => {
+  const isDirty = useMemo(() => {
     if (!player) return false
-    const sameSecondary =
+    const sameSec =
       secondary.length === (player.secondary_positions?.length ?? 0) &&
       secondary.every(p => player.secondary_positions?.includes(p))
     const emailChanged = requireContactInfo && editEmail !== (identity?.email ?? '')
-    const birthdayChanged = requireBirthday && editBirthday !== (
+    const dobChanged = requireBirthday && editBirthday !== (
       identity?.birthday && identity.birthday !== PLACEHOLDER_DOB ? identity.birthday : ''
     )
-    return primary !== (player.primary_position ?? '') || !sameSecondary || emailChanged || birthdayChanged
+    return primary !== (player.primary_position ?? '') || !sameSec || emailChanged || dobChanged
   }, [primary, secondary, player, editEmail, editBirthday, identity, requireContactInfo, requireBirthday])
 
   return (
     <header className="sticky top-0 z-20 bg-gray-50 border-b border-gray-200">
       <div className="max-w-2xl mx-auto px-4 py-4">
-        <div className="flex items-baseline justify-between gap-2 mb-2">
+        <div className="flex items-baseline justify-between gap-2 mb-3">
           <h1 className="text-base font-bold text-gray-900 truncate">{clubName}</h1>
           <span className="text-xs text-gray-500">Player Hub</span>
         </div>
 
-        {isOnboarding ? (
-          <form onSubmit={handleOnboardSubmit} className="space-y-2">
-            <p className="text-sm text-gray-600">
-              Welcome — enter your details to get started.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                value={name} onChange={e => setName(e.target.value)}
-                placeholder="Full name *"
-                className="px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
-              />
-              <input
-                type="tel" inputMode="tel"
-                value={phone} onChange={e => setPhone(e.target.value)}
-                placeholder="Phone number *"
-                className="px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
-              />
-            </div>
-            {requireContactInfo && (
-              <input
-                type="email"
-                value={email} onChange={e => setEmail(e.target.value)}
-                placeholder="Email address *"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
-              />
-            )}
-            {requireBirthday && (
-              <div>
-                <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Birthday *</label>
-                <input
-                  type="date"
-                  value={birthday} onChange={e => setBirthday(e.target.value)}
-                  className="mt-1 w-full px-3 py-2 border border-gray-300 rounded-lg text-gray-900 text-sm"
-                />
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-gray-900 truncate">
+                {player?.name ?? identity?.name}
               </div>
-            )}
-            {submitErr && <p className="text-xs font-medium text-red-600">{submitErr}</p>}
+              <div className="text-xs text-gray-500 truncate">{identity?.phone}</div>
+            </div>
             <button
-              type="submit"
-              className="w-full h-11 bg-brand-primary text-white rounded-xl text-sm font-semibold"
+              onClick={onEdit}
+              className="text-xs font-medium text-brand-primary hover:underline flex-shrink-0"
             >
-              Continue
+              Not me
             </button>
-          </form>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-gray-900 truncate">
-                  {player?.name ?? identity.name}
-                </div>
-                <div className="text-xs text-gray-500 truncate">{identity.phone}</div>
-              </div>
-              <button
-                onClick={onEdit}
-                className="text-xs font-medium text-brand-primary hover:underline flex-shrink-0"
-              >
-                Edit
-              </button>
-            </div>
-
-            {player && (
-              <div className="space-y-2">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Primary</label>
-                    <select
-                      value={primary}
-                      onChange={e => setPrimary(e.target.value as Position | '')}
-                      className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900 bg-white"
-                    >
-                      <option value="">—</option>
-                      {POSITIONS.filter(p => p !== 'Unspecified').map(p => (
-                        <option key={p} value={p}>{p}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Secondary</label>
-                    <SecondaryPicker
-                      value={secondary}
-                      primary={primary}
-                      onChange={setSecondary}
-                    />
-                  </div>
-                </div>
-
-                {/* Phase 21.1 — conditional email/birthday fields */}
-                {requireContactInfo && (
-                  <div>
-                    <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">
-                      Email *
-                    </label>
-                    <input
-                      type="email"
-                      value={editEmail}
-                      onChange={e => setEditEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900"
-                    />
-                  </div>
-                )}
-                {requireBirthday && (
-                  <div>
-                    <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">
-                      Birthday *
-                    </label>
-                    <input
-                      type="date"
-                      value={editBirthday}
-                      onChange={e => setEditBirthday(e.target.value)}
-                      className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900"
-                    />
-                  </div>
-                )}
-
-                {positionsDirty && (
-                  <button
-                    onClick={handleSavePositions}
-                    disabled={savingProfile}
-                    className="w-full h-9 bg-white border border-brand-primary text-brand-primary rounded-lg text-xs font-semibold disabled:opacity-50"
-                  >
-                    {savingProfile ? 'Saving…' : 'Save profile'}
-                  </button>
-                )}
-
-                {profileSaved && (
-                  <div className="text-xs font-semibold text-green-700 flex items-center gap-1">
-                    ✓ Profile updated
-                  </div>
-                )}
-              </div>
-            )}
           </div>
-        )}
+
+          {player && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Primary</label>
+                  <select
+                    value={primary}
+                    onChange={e => setPrimary(e.target.value as Position | '')}
+                    className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900 bg-white"
+                  >
+                    <option value="">—</option>
+                    {POSITIONS.filter(p => p !== 'Unspecified').map(p => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Secondary</label>
+                  <SecondaryPicker value={secondary} primary={primary} onChange={setSecondary} />
+                </div>
+              </div>
+
+              {requireContactInfo && (
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Email *</label>
+                  <input
+                    type="email"
+                    value={editEmail}
+                    onChange={e => setEditEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900"
+                  />
+                </div>
+              )}
+              {requireBirthday && (
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Birthday *</label>
+                  <input
+                    type="date"
+                    value={editBirthday}
+                    onChange={e => setEditBirthday(e.target.value)}
+                    className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900"
+                  />
+                </div>
+              )}
+
+              {isDirty && (
+                <button
+                  onClick={handleSave}
+                  disabled={savingProfile}
+                  className="w-full h-9 bg-white border border-brand-primary text-brand-primary rounded-lg text-xs font-semibold disabled:opacity-50"
+                >
+                  {savingProfile ? 'Saving…' : 'Save profile'}
+                </button>
+              )}
+              {profileSaved && (
+                <div className="text-xs font-semibold text-green-700">✓ Profile updated</div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </header>
   )
 }
 
-// ── Secondary positions multi-select (compact) ───────────────────────────────
+// ── Secondary positions multi-select ─────────────────────────────────────────
 
 function SecondaryPicker({
   value, primary, onChange,
@@ -597,27 +827,7 @@ function SecondaryPicker({
   )
 }
 
-// ── No-match state ────────────────────────────────────────────────────────────
-
-function NoMatchState({ onEdit }: { onEdit: () => void }) {
-  return (
-    <div className="bg-white rounded-xl border border-gray-200 p-6 text-center shadow-sm">
-      <h2 className="text-base font-semibold text-gray-900 mb-1">We couldn't find your record</h2>
-      <p className="text-sm text-gray-500 mb-4">
-        Your name and phone number don't match anyone on this club's roster yet.
-        Ask your coach to add you, or check the spelling.
-      </p>
-      <button
-        onClick={onEdit}
-        className="h-10 px-4 bg-brand-primary text-white rounded-lg text-sm font-semibold"
-      >
-        Try a different name / phone
-      </button>
-    </div>
-  )
-}
-
-// ── Matches view (Priority + Schedule) ───────────────────────────────────────
+// ── Matches view ──────────────────────────────────────────────────────────────
 
 function MatchesView({
   matches, onSubmit,
@@ -651,7 +861,6 @@ function MatchesView({
           </div>
         </section>
       )}
-
       {schedule.length > 0 && (
         <section>
           <h2 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">
@@ -668,7 +877,7 @@ function MatchesView({
   )
 }
 
-// ── Match card ───────────────────────────────────────────────────────────────
+// ── Match card ────────────────────────────────────────────────────────────────
 
 function formatWindow(w: Week): string {
   try {
@@ -692,8 +901,6 @@ function MatchCard({
 
   useEffect(() => { setNote(match.response?.availability_note ?? '') }, [match.response])
 
-  // In priority mode the card stays expanded. In compact mode the user taps "Edit"
-  // to expand it back into the priority editor.
   const isExpanded = mode === 'priority' ? true : expanded
 
   async function pick(value: Availability) {
@@ -724,7 +931,6 @@ function MatchCard({
     )
   }
 
-  // Priority / expanded view
   return (
     <div className="bg-white rounded-xl border-l-4 border-brand-primary border-y border-r border-gray-200 shadow-md p-4">
       <div className="flex items-baseline justify-between gap-2 mb-2">
@@ -740,9 +946,7 @@ function MatchCard({
                 onClick={() => setExpanded(false)}
                 className="text-xs text-gray-400 hover:text-gray-600"
                 aria-label="Collapse"
-              >
-                ✕
-              </button>
+              >✕</button>
             )}
           </div>
         )}
